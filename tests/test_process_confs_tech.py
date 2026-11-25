@@ -50,14 +50,14 @@ TODAY = datetime.date(2026, 11, 2)
 
 class TestParseDate(unittest.TestCase):
     def test_accepts_the_shapes_in_the_source(self) -> None:
-        self.assertEqual(pct._parse_date("2027-01-11"), datetime.date(2027, 1, 11))
-        self.assertEqual(pct._parse_date("2027-01-15T23:59:59Z"), datetime.date(2027, 1, 15))
-        self.assertEqual(pct._parse_date("2027-01-15T23:59:59"), datetime.date(2027, 1, 15))
+        self.assertEqual(pct.parse_date("2027-01-11"), datetime.date(2027, 1, 11))
+        self.assertEqual(pct.parse_date("2027-01-15T23:59:59Z"), datetime.date(2027, 1, 15))
+        self.assertEqual(pct.parse_date("2027-01-15T23:59:59"), datetime.date(2027, 1, 15))
 
     def test_rejects_empty_and_garbage(self) -> None:
-        self.assertIsNone(pct._parse_date(""))
-        self.assertIsNone(pct._parse_date(None))
-        self.assertIsNone(pct._parse_date("next spring"))
+        self.assertIsNone(pct.parse_date(""))
+        self.assertIsNone(pct.parse_date(None))
+        self.assertIsNone(pct.parse_date("next spring"))
 
 
 class TestFetchCache(unittest.TestCase):
@@ -134,7 +134,7 @@ class TestFetchCache(unittest.TestCase):
                     pct._fetch_json("https://example.test", cache, "feed.json")
 
 
-class TestCollectRows(unittest.TestCase):
+class TestCollectCfps(unittest.TestCase):
     def setUp(self) -> None:
         self.requested_topics = []
 
@@ -159,21 +159,23 @@ class TestCollectRows(unittest.TestCase):
         pct._fetch_json = self._orig
 
     def test_keeps_only_entries_with_a_future_cfp(self) -> None:
-        rows = pct.collect_rows(CUTOFF, TODAY, None)
-        by_name = {r["name"]: r for r in rows}
+        cfps = pct._collect_cfps(CUTOFF, TODAY, None)
+        by_name = {cfp.name: cfp for cfp in cfps}
         # Digital Crafts Day's cfp ended 2025-10-31; Fosdem has no cfpEndDate.
         self.assertEqual(set(by_name), {"AI in Production", "Webdevcon", "PyCascades"})
+        self.assertTrue(all(isinstance(cfp, CFP) for cfp in cfps))
 
-    def test_row_shape_and_normalisation(self) -> None:
-        rows = pct.collect_rows(CUTOFF, TODAY, None)
-        web = next(r for r in rows if r["name"] == "Webdevcon")
-        self.assertEqual(web["cfp_close"], "2026-12-18")
-        self.assertEqual(web["event_date"], "2027-03-16")
-        self.assertEqual(web["location"], "Amsterdam, Netherlands")
-        self.assertEqual(web["event_url"], "https://webdevcon.nl")
-        self.assertEqual(web["cfp_url"], "https://sessionize.com/dawn-conferences-2027")
-        self.assertEqual(web["country"], "Netherlands")
-        self.assertEqual(web["topics"], [])
+    def test_cfp_fields_and_normalisation(self) -> None:
+        cfps = pct._collect_cfps(CUTOFF, TODAY, None)
+        web = next(cfp for cfp in cfps if cfp.name == "Webdevcon")
+        self.assertEqual(web.source, "confs.tech")
+        self.assertEqual(web.cfp_close, datetime.date(2026, 12, 18))
+        self.assertEqual(web.event_date, datetime.date(2027, 3, 16))
+        self.assertEqual(web.location, "Amsterdam, Netherlands")
+        self.assertEqual(web.event_url, "https://webdevcon.nl")
+        self.assertEqual(web.cfp_url, "https://sessionize.com/dawn-conferences-2027")
+        self.assertEqual(web.country, "Netherlands")
+        self.assertEqual(web.topics, ())
 
     def test_specialized_topic_is_retained(self) -> None:
         def general_and_python(url, cache_path=None, cache_key=None, offline=False, validator=None):
@@ -185,9 +187,9 @@ class TestCollectRows(unittest.TestCase):
             mock.patch.object(pct, "_fetch_json", side_effect=general_and_python),
             mock.patch.object(config, "CONFS_TECH_TOPICS", {"python"}),
         ):
-            rows = pct.collect_rows(CUTOFF, TODAY, None)
-        self.assertTrue(rows)
-        self.assertTrue(all(row["topics"] == ["python"] for row in rows))
+            cfps = pct._collect_cfps(CUTOFF, TODAY, None)
+        self.assertTrue(cfps)
+        self.assertTrue(all(cfp.topics == ("python",) for cfp in cfps))
 
     def test_utm_variant_merges_topics_when_general_comes_first(self) -> None:
         general = [copy.deepcopy(next(row for row in GENERAL if row["name"] == "Webdevcon"))]
@@ -205,11 +207,11 @@ class TestCollectRows(unittest.TestCase):
             mock.patch.object(pct, "_fetch_json", side_effect=general_then_python),
             mock.patch.object(config, "CONFS_TECH_TOPICS", {"python"}),
         ):
-            rows = pct.collect_rows(CUTOFF, TODAY, None)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["name"], "Webdevcon")
-        self.assertEqual(rows[0]["topics"], ["python"])
-        self.assertEqual(rows[0]["cfp_url"], general[0]["cfpUrl"])
+            cfps = pct._collect_cfps(CUTOFF, TODAY, None)
+        self.assertEqual(len(cfps), 1)
+        self.assertEqual(cfps[0].name, "Webdevcon")
+        self.assertEqual(cfps[0].topics, ("python",))
+        self.assertEqual(cfps[0].cfp_url, general[0]["cfpUrl"])
 
     def test_different_editions_with_one_name_survive_deduplication(self) -> None:
         first = copy.deepcopy(GENERAL)
@@ -226,47 +228,47 @@ class TestCollectRows(unittest.TestCase):
             return first if "/2026/" in url else second
 
         with mock.patch.object(pct, "_fetch_json", side_effect=yearly):
-            rows = pct.collect_rows(CUTOFF, TODAY, None)
-        editions = [row for row in rows if row["name"] == "PyCascades"]
+            cfps = pct._collect_cfps(CUTOFF, TODAY, None)
+        editions = [cfp for cfp in cfps if cfp.name == "PyCascades"]
         self.assertEqual(
-            {row["cfp_close"] for row in editions},
-            {"2026-10-26", "2027-12-01"},
+            {cfp.cfp_close for cfp in editions},
+            {datetime.date(2026, 10, 26), datetime.date(2027, 12, 1)},
         )
 
     def test_same_conference_across_years_is_deduped(self) -> None:
         # The fixture year-listing returns the same data for 2026 and 2027.
-        rows = pct.collect_rows(CUTOFF, TODAY, None)
-        self.assertEqual(len([r for r in rows if r["name"] == "PyCascades"]), 1)
+        cfps = pct._collect_cfps(CUTOFF, TODAY, None)
+        self.assertEqual(len([cfp for cfp in cfps if cfp.name == "PyCascades"]), 1)
 
     def test_allowlist_selects_topics_and_always_keeps_general(self) -> None:
         with mock.patch.object(config, "CONFS_TECH_TOPICS", {"python"}):
-            pct.collect_rows(CUTOFF, TODAY, None)
+            pct._collect_cfps(CUTOFF, TODAY, None)
         self.assertEqual(self.requested_topics, ["general", "python"] * 2)
 
     def test_empty_allowlist_selects_all_topics(self) -> None:
         with mock.patch.object(config, "CONFS_TECH_TOPICS", set()):
-            pct.collect_rows(CUTOFF, TODAY, None)
+            pct._collect_cfps(CUTOFF, TODAY, None)
         self.assertEqual(self.requested_topics, ["general", "python", "javascript"] * 2)
 
     def test_collection_can_bypass_topic_allowlist(self) -> None:
         with mock.patch.object(config, "CONFS_TECH_TOPICS", {"python"}):
-            pct.collect_rows(CUTOFF, TODAY, None, apply_filters=False)
+            pct._collect_cfps(CUTOFF, TODAY, None, apply_filters=False)
         self.assertEqual(self.requested_topics, ["general", "python", "javascript"] * 2)
 
     def test_collection_can_bypass_ignored_topics(self) -> None:
         with mock.patch.object(config, "IGNORE_TOPICS", ["webdev"]):
-            filtered = pct.collect_rows(CUTOFF, TODAY, None)
-            unfiltered = pct.collect_rows(
+            filtered = pct._collect_cfps(CUTOFF, TODAY, None)
+            unfiltered = pct._collect_cfps(
                 CUTOFF, TODAY, None, apply_filters=False
             )
 
-        self.assertNotIn("Webdevcon", {row["name"] for row in filtered})
-        self.assertIn("Webdevcon", {row["name"] for row in unfiltered})
-        self.assertIn("Digital Crafts Day", {row["name"] for row in unfiltered})
-        self.assertNotIn("Fosdem", {row["name"] for row in unfiltered})
+        self.assertNotIn("Webdevcon", {cfp.name for cfp in filtered})
+        self.assertIn("Webdevcon", {cfp.name for cfp in unfiltered})
+        self.assertIn("Digital Crafts Day", {cfp.name for cfp in unfiltered})
+        self.assertNotIn("Fosdem", {cfp.name for cfp in unfiltered})
         self.assertEqual(len(unfiltered), len(filtered) + 2)
 
-    def test_missing_next_year_listing_keeps_current_year_rows(self) -> None:
+    def test_missing_next_year_listing_keeps_current_year_cfps(self) -> None:
         def missing_next_year(url, cache_path=None, cache_key=None, offline=False, validator=None):
             if url.rstrip("/").endswith("2027"):
                 raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
@@ -275,9 +277,9 @@ class TestCollectRows(unittest.TestCase):
             return GENERAL
 
         with mock.patch.object(pct, "_fetch_json", side_effect=missing_next_year):
-            rows = pct.collect_rows(CUTOFF, TODAY, None)
+            cfps = pct._collect_cfps(CUTOFF, TODAY, None)
         self.assertEqual(
-            {row["name"] for row in rows},
+            {cfp.name for cfp in cfps},
             {"AI in Production", "Webdevcon", "PyCascades"},
         )
 
@@ -287,7 +289,7 @@ class TestCollectRows(unittest.TestCase):
 
         with mock.patch.object(pct, "_fetch_json", side_effect=missing_current_year):
             with self.assertRaisesRegex(RuntimeError, "could not list conferences/2026"):
-                pct.collect_rows(CUTOFF, TODAY, None)
+                pct._collect_cfps(CUTOFF, TODAY, None)
 
     def test_invalid_next_year_listing_shape_is_fatal(self) -> None:
         def invalid_next_year(url, cache_path=None, cache_key=None, offline=False, validator=None):
@@ -301,7 +303,7 @@ class TestCollectRows(unittest.TestCase):
             with self.assertRaisesRegex(
                 ValueError, "confs.tech 2027: expected a nonempty topic listing"
             ):
-                pct.collect_rows(CUTOFF, TODAY, None)
+                pct._collect_cfps(CUTOFF, TODAY, None)
 
     def test_listing_fetch_failure_aborts_the_whole_source(self) -> None:
         def fail_second_listing(url, cache_path=None, cache_key=None, offline=False, validator=None):
@@ -313,9 +315,9 @@ class TestCollectRows(unittest.TestCase):
 
         with mock.patch.object(pct, "_fetch_json", side_effect=fail_second_listing):
             with self.assertRaisesRegex(RuntimeError, "could not list conferences/2027"):
-                pct.collect_rows(CUTOFF, TODAY, None)
+                pct._collect_cfps(CUTOFF, TODAY, None)
 
-    def test_topic_fetch_failure_aborts_instead_of_returning_partial_rows(self) -> None:
+    def test_topic_fetch_failure_aborts_instead_of_returning_partial_cfps(self) -> None:
         def fail_second_topic(url, cache_path=None, cache_key=None, offline=False, validator=None):
             if url.rstrip("/").endswith(("2026", "2027")):
                 return [{"name": "general.json"}]
@@ -325,12 +327,12 @@ class TestCollectRows(unittest.TestCase):
 
         with mock.patch.object(pct, "_fetch_json", side_effect=fail_second_topic):
             with self.assertRaisesRegex(RuntimeError, "could not fetch 2027/general.json"):
-                pct.collect_rows(CUTOFF, TODAY, None)
+                pct._collect_cfps(CUTOFF, TODAY, None)
 
     def test_empty_listing_fails_instead_of_producing_an_empty_manifest(self) -> None:
         with mock.patch.object(pct, "_fetch_json", return_value=[]):
             with self.assertRaisesRegex(ValueError, "nonempty topic listing"):
-                pct.collect_rows(CUTOFF, TODAY, None)
+                pct._collect_cfps(CUTOFF, TODAY, None)
 
     def test_malformed_topic_data_fails_instead_of_being_skipped(self) -> None:
         def malformed_topic(url, cache_path=None, cache_key=None, offline=False, validator=None):
@@ -340,7 +342,7 @@ class TestCollectRows(unittest.TestCase):
 
         with mock.patch.object(pct, "_fetch_json", side_effect=malformed_topic):
             with self.assertRaisesRegex(ValueError, "expected a list of events"):
-                pct.collect_rows(CUTOFF, TODAY, None)
+                pct._collect_cfps(CUTOFF, TODAY, None)
 
 
 class TestWriteDiscoveredTopics(unittest.TestCase):
@@ -362,7 +364,7 @@ class TestWriteDiscoveredTopics(unittest.TestCase):
                 *extra_args,
             ]
             with (
-                mock.patch.object(pct, "collect_rows", return_value=[]),
+                mock.patch.object(pct, "_collect_cfps", return_value=[]),
                 mock.patch.object(pct, "write_discovered_topics") as writer,
                 mock.patch.object(sys, "argv", argv),
                 redirect_stdout(io.StringIO()),
@@ -378,24 +380,23 @@ class TestWriteDiscoveredTopics(unittest.TestCase):
 
 
 class TestConfsTechSource(unittest.TestCase):
-    def test_get_cfps_adapts_rows_and_forwards_context_and_filters(self) -> None:
-        row = {
-            "name": "Webdevcon",
-            "event_date": "2027-03-16",
-            "location": "Amsterdam, Netherlands",
-            "country": "Netherlands",
-            "cfp_close": "2026-12-18",
-            "topics": ["python"],
-            "event_url": "https://webdevcon.nl",
-            "cfp_url": "https://sessionize.com/dawn-conferences-2027",
-            "source": "confs.tech",
-        }
-        excluded = {
-            **row,
-            "name": "Excluded Web Conf",
-            "topics": ["excluded"],
-            "cfp_url": "https://sessionize.com/excluded-web-conf",
-        }
+    def test_get_cfps_filters_typed_results_and_forwards_context(self) -> None:
+        item = CFP(
+            name="Webdevcon",
+            source="confs.tech",
+            event_date=datetime.date(2027, 3, 16),
+            cfp_close=datetime.date(2026, 12, 18),
+            location="Amsterdam, Netherlands",
+            country="Netherlands",
+            topics=("python",),
+            event_url="https://webdevcon.nl",
+            cfp_url="https://sessionize.com/dawn-conferences-2027",
+        )
+        excluded = CFP(
+            name="Excluded Web Conf",
+            source="confs.tech",
+            topics=("excluded",),
+        )
         context = SourceContext(
             cache=Path("cache/confs-tech"),
             input_dir=Path("input"),
@@ -410,7 +411,7 @@ class TestConfsTechSource(unittest.TestCase):
         source = pct.ConfsTechSource(context)
 
         with mock.patch.object(
-            pct, "collect_rows", return_value=[row, excluded]
+            pct, "_collect_cfps", return_value=[item, excluded]
         ) as collect:
             cfps = source.get_cfps(filters)
 
@@ -422,18 +423,8 @@ class TestConfsTechSource(unittest.TestCase):
             offline=True,
             apply_filters=True,
         )
-        self.assertEqual(len(cfps), 1)
+        self.assertEqual(cfps, [item])
         self.assertIsInstance(cfps[0], CFP)
-        cfp = cfps[0]
-        self.assertEqual(cfp.name, row["name"])
-        self.assertEqual(cfp.source, "confs.tech")
-        self.assertEqual(cfp.event_date, datetime.date(2027, 3, 16))
-        self.assertEqual(cfp.cfp_close, datetime.date(2026, 12, 18))
-        self.assertEqual(cfp.location, row["location"])
-        self.assertEqual(cfp.country, row["country"])
-        self.assertEqual(cfp.topics, ("python",))
-        self.assertEqual(cfp.event_url, row["event_url"])
-        self.assertEqual(cfp.cfp_url, row["cfp_url"])
 
 
 if __name__ == "__main__":

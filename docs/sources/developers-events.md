@@ -15,7 +15,7 @@ Do not scrape the rendered CFP page or filter on `conf.status`: the page is a st
 
 ## Integration guidance
 
-Select deadlines inclusively from the default cutoff of approximately 30 days back. Use the shared `--months-back` or `--past-days` option to change the window. Duplicate export rows collapse by normalized name and close date. Map `link` to `cfp_url`, the matched event's `hyperlink` or the CFP's `conf.hyperlink` to `event_url`, and the earliest event date to `event_date`. `tech`/`topic` tags become topics. `language` tags become lowercase cumulative note languages. The writer canonicalizes country, strips UTM parameters, and infers sticky `event_type`. This source ranks below `manual` but above every other feed among current rows.
+Select deadlines inclusively from the default cutoff of approximately 30 days back. Use the shared `--months-back` or `--past-days` option to change the window. Duplicate export rows collapse by normalized name and close date. Map `link` to `cfp_url`, the matched event's `hyperlink` or the CFP's `conf.hyperlink` to `event_url`, and the earliest event date to `event_date`. `tech`/`topic` tags become topics. `language` tags become lowercase cumulative note languages. The writer canonicalizes country, strips UTM parameters, and infers sticky `event_type`. This source ranks below `manual` but above every other feed among current CFPs.
 
 ## Evidence
 

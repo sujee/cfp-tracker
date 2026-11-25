@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from agenda import AgendaEvent, folded, name_key
+from cfp import CFP
 from discovery import PROMOTIONAL, collection_year, conference_match_score
 from http_cache import write_text_atomic
 
@@ -20,12 +21,12 @@ def playlist_id(url: str) -> str:
     return parse_qs(urlsplit(url).query).get("list", [""])[0]
 
 
-def requested_edition_year(source_row: dict) -> int | None:
+def requested_edition_year(cfp: CFP) -> int | None:
     """Prefer the event date, then use an explicit year in the conference name."""
-    date_match = re.match(r"^(\d{4})-", str(source_row.get("event_date") or ""))
+    date_match = re.match(r"^(\d{4})-", cfp.event_date_value)
     if date_match:
         return int(date_match.group(1))
-    years = re.findall(r"\b20\d{2}\b", str(source_row.get("name") or ""))
+    years = re.findall(r"\b20\d{2}\b", cfp.name)
     return int(years[0]) if years else None
 
 
@@ -46,10 +47,10 @@ def explicit_regions(value: str) -> set[str]:
 
 
 def resolve_recording_event(
-    source_row: dict, edition_year: int, agenda_events: list[AgendaEvent]
+    cfp: CFP, edition_year: int, agenda_events: list[AgendaEvent]
 ) -> tuple[AgendaEvent | None, str]:
     """Resolve the actual recording edition, with disambiguation by location."""
-    source_name = str(source_row.get("name") or "")
+    source_name = cfp.name
     series = name_key(source_name, include_year=False)
     exact = [
         event for event in agenda_events
@@ -71,7 +72,7 @@ def resolve_recording_event(
     best = [event for score, event in scored if score == best_score]
     if len(best) == 1:
         return best[0], "normalized series and edition"
-    location_terms = set(name_key(source_row.get("location")).split()) | set(name_key(source_row.get("country")).split())
+    location_terms = set(name_key(cfp.location).split()) | set(name_key(cfp.country).split())
     located = [event for event in best if location_terms & set(name_key(event.location).split())]
     if len(located) == 1:
         return located[0], "series, edition, and location"
@@ -151,10 +152,10 @@ class YouTubeVerifier:
         return dates, titles, ""
 
     def _previous_edition_channels(
-        self, source_row: dict, agenda_events: list[AgendaEvent], store
+        self, cfp: CFP, agenda_events: list[AgendaEvent], store
     ) -> tuple[set[str], str]:
         """Reuse channel ownership evidence from exact earlier-series metadata."""
-        source_series = name_key(source_row.get("name"), include_year=False).replace(" ", "")
+        source_series = name_key(cfp.name, include_year=False).replace(" ", "")
         if not source_series:
             return set(), ""
         matched = [
@@ -163,7 +164,7 @@ class YouTubeVerifier:
         ]
         channels = set()
         evidence = []
-        source_location = set(name_key(source_row.get("location")).split())
+        source_location = set(name_key(cfp.location).split())
         for event in matched:
             same_edition_count = sum(
                 candidate.start_date[:4] == event.start_date[:4]
@@ -187,7 +188,7 @@ class YouTubeVerifier:
     def verify(
         self,
         candidate: dict,
-        source_row: dict,
+        cfp: CFP,
         agenda_events: list[AgendaEvent],
         manually_approved: bool = False,
         store=None,
@@ -201,7 +202,7 @@ class YouTubeVerifier:
             if store is None:
                 return None, "YouTube search ownership requires manual review or prior-edition evidence"
             trusted_channels, trust_evidence = self._previous_edition_channels(
-                source_row, agenda_events, store
+                cfp, agenda_events, store
             )
             if not trusted_channels:
                 return None, "YouTube search ownership requires manual review or prior-edition evidence"
@@ -225,14 +226,14 @@ class YouTubeVerifier:
             and candidate.get("edition_year") not in {None, edition}
         ):
             return None, "playlist title and discovery evidence disagree on the edition"
-        if conference_match_score(source_row.get("name", ""), title) < 0.75:
+        if conference_match_score(cfp.name, title) < 0.75:
             return None, "playlist title does not match the conference series"
-        requested_year = requested_edition_year(source_row)
+        requested_year = requested_edition_year(cfp)
         if requested_year is not None and edition > requested_year:
             return None, "recording edition is later than the requested conference edition"
         if PROMOTIONAL.search(title):
             return None, "collection is promotional rather than talk recordings"
-        event, resolution = resolve_recording_event(source_row, int(edition), agenda_events)
+        event, resolution = resolve_recording_event(cfp, int(edition), agenda_events)
         if event is None:
             return None, resolution
         if conference_match_score(event.name, title) < 0.75:

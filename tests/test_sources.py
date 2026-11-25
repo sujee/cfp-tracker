@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Tests for source metadata and legacy collection compatibility."""
+"""Tests for source priorities, lazy source objects, and cutoff policy."""
 from __future__ import annotations
 
 import datetime
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,21 +18,7 @@ import sources
 
 
 class SourceRegistryTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        self.context = sources.RunContext(
-            today=datetime.date(2026, 11, 12),
-            cutoff=datetime.date(2026, 10, 13),
-            cache=root / "cache",
-            input_dir=root / "input",
-            offline=True,
-        )
-
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
-    def test_writer_and_wrapper_share_one_source_priority(self) -> None:
+    def test_writer_and_registry_share_one_source_priority(self) -> None:
         self.assertEqual(cfp_writer.SOURCE_PRIORITY, sources.SOURCE_PRIORITY)
         self.assertEqual(len(sources.SOURCE_PRIORITY), len(sources.SOURCE_NAMES))
 
@@ -47,41 +32,18 @@ class SourceRegistryTest(unittest.TestCase):
             datetime.date(2026, 11, 5),
         )
 
-    def test_run_context_separates_runtime_dependencies(self) -> None:
-        source_context = self.context.source_context()
-        self.assertEqual(source_context.cache, self.context.cache)
-        self.assertEqual(source_context.input_dir, self.context.input_dir)
-        self.assertTrue(source_context.offline)
-
-    def test_current_and_broad_filter_translation(self) -> None:
-        current = sources.filters_for(self.context)
-        self.assertEqual(current.as_of, self.context.today)
-        self.assertEqual(current.close_on_or_after, self.context.cutoff)
-        self.assertTrue(current.apply_source_filters)
-        self.assertFalse(current.include_closed)
-        broad = sources.filters_for(self.context, apply_filters=False)
-        self.assertFalse(broad.apply_source_filters)
-        self.assertTrue(broad.include_closed)
-        self.assertIsNone(broad.close_on_or_after)
-
-    def test_collect_source_uses_typed_contract_and_returns_legacy_rows(self) -> None:
+    def test_lazy_registered_source_delegates_to_the_factory(self) -> None:
+        context = SourceContext(cache=Path("cache"), input_dir=Path("input"), offline=True)
+        selected = sources.RegisteredSource("manual", context)
+        filters = CFPFilters.all(datetime.date(2026, 11, 12))
+        expected = [CFP(name="Manual CFP", source="manual")]
         source = mock.Mock()
-        source.get_cfps.return_value = [
-            CFP(
-                name="Example",
-                source="cfp.ninja",
-                cfp_close=datetime.date(2027, 1, 1),
-            )
-        ]
+        source.get_cfps.return_value = expected
         with mock.patch.object(sources, "create_source", return_value=source) as create:
-            rows = sources.collect_source("cfp.ninja", self.context)
-        create.assert_called_once_with("cfp.ninja", self.context.source_context())
-        filters = source.get_cfps.call_args.args[0]
-        self.assertIsInstance(filters, CFPFilters)
-        self.assertEqual(filters.close_on_or_after, self.context.cutoff)
-        self.assertTrue(filters.apply_source_filters)
-        self.assertEqual(rows[0]["source"], "cfp.ninja")
-        self.assertEqual(rows[0]["cfp_close"], "2027-01-01")
+            result = selected.get_cfps(filters)
+        create.assert_called_once_with("manual", context)
+        source.get_cfps.assert_called_once_with(filters)
+        self.assertEqual(result, expected)
 
     def test_agentconfs_ranks_above_confs_tech(self) -> None:
         self.assertLess(

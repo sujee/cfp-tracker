@@ -47,31 +47,36 @@ class TestAcademicSourceClasses(unittest.TestCase):
         filters = CFPFilters(
             as_of=AS_OF,
             close_on_or_after=CUTOFF,
+            excluded_topics=frozenset({"excluded"}),
             apply_source_filters=True,
         )
         for script, class_name, source_name in ADAPTERS:
             with self.subTest(source=source_name):
                 module = load_adapter(script)
                 source = getattr(module, class_name)(self.context)
-                rows = [{"name": "Robotics Conf", "cfp_close": "2026-12-02"}]
+                cfps = [
+                    CFP(
+                        name="Robotics Conf",
+                        source=source_name,
+                        cfp_close=datetime.date(2026, 12, 2),
+                    ),
+                    CFP(name="Excluded Robotics Conf", source=source_name),
+                ]
                 with mock.patch.object(
-                    module, "collect_rows", return_value=rows
-                ) as collect_rows:
-                    cfps = source.get_cfps(filters)
+                    module, "_collect_cfps", return_value=cfps
+                ) as collect:
+                    result = source.get_cfps(filters)
 
                 self.assertEqual(source.name, source_name)
                 self.assertIs(source.context, self.context)
-                collect_rows.assert_called_once_with(
+                collect.assert_called_once_with(
                     CUTOFF,
                     AS_OF,
                     self.context.cache,
                     True,
                     apply_filters=True,
                 )
-                self.assertEqual(len(cfps), 1)
-                self.assertIsInstance(cfps[0], CFP)
-                self.assertEqual(cfps[0].name, "Robotics Conf")
-                self.assertEqual(cfps[0].source, source_name)
+                self.assertEqual(result, [cfps[0]])
 
     def test_wrappers_use_date_min_without_a_close_cutoff(self) -> None:
         filters = CFPFilters(as_of=AS_OF)
@@ -80,11 +85,11 @@ class TestAcademicSourceClasses(unittest.TestCase):
                 module = load_adapter(script)
                 source = getattr(module, class_name)(self.context)
                 with mock.patch.object(
-                    module, "collect_rows", return_value=[]
-                ) as collect_rows:
+                    module, "_collect_cfps", return_value=[]
+                ) as collect:
                     self.assertEqual(source.get_cfps(filters), [])
 
-                collect_rows.assert_called_once_with(
+                collect.assert_called_once_with(
                     datetime.date.min,
                     AS_OF,
                     self.context.cache,

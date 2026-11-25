@@ -22,7 +22,7 @@ Robotics records include conferences with no current CFP fields. Name matching a
 
 The adapter selects robotics records by names, full names, and `topic_tags`. It rejects academic conference types, academic CFP provenance, Robot Framework, and RoboCon. Each accepted row requires a direct `cfp_url` and a current `cfp_close`.
 
-The adapter maps `official_url`, `start_date`, city/country, and `topic_tags` to the common row. It also adds normalized `robotics` and `physical.ai` topics and merges equivalent labels. Use `sources.cfp` and `last_verified` for review/provenance, not as newly invented standard note fields. AgentConfs ownership ranks below PythonDeadlin.es and above confs.tech. Measure actual unique yield rather than using raw unmatched counts.
+The adapter maps `official_url`, `start_date`, city/country, and `topic_tags` to typed CFP fields. It also adds normalized `robotics` and `physical.ai` topics and merges equivalent labels. Use `sources.cfp` and `last_verified` for review/provenance, not as newly invented standard note fields. AgentConfs ownership ranks below PythonDeadlin.es and above confs.tech. Measure actual unique yield rather than using raw unmatched counts.
 
 ## Evidence
 

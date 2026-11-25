@@ -31,7 +31,7 @@ PER_PAGE = 100
 CFP_PAGE = "https://cfp.ninja/e"  # public submission page: /e/<slug>
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cfp import CFP, CFPFilters, cfps_from_rows
+from cfp import CFP, CFPFilters, apply_common_filters, parse_date
 from http_cache import fetch_json
 from source_api import SourceContext
 from source_filters import ignored_topics
@@ -88,18 +88,8 @@ def fetch_events(cache_path: Path | None = None, offline: bool = False) -> list[
     return events
 
 
-def _parse_date(s) -> _dt.date | None:
-    """Parse an ISO date(-time) string; return ``None`` on anything unreadable."""
-    if not s:
-        return None
-    try:
-        return _dt.date.fromisoformat(str(s)[:10])
-    except ValueError:
-        return None
-
-
-def benefits_of(event: dict) -> list[str]:
-    """Speaker benefits stated by the organizer, as short tokens (``[]`` if none)."""
+def benefits_of(event: dict) -> tuple[str, ...]:
+    """Return the speaker benefits stated by the organizer."""
     out = []
     if event.get("travel_covered"):
         out.append("travel")
@@ -107,28 +97,28 @@ def benefits_of(event: dict) -> list[str]:
         out.append("hotel")
     if event.get("honorarium_provided"):
         out.append("honorarium")
-    return out
+    return tuple(out)
 
 
-def collect_rows(
+def _collect_cfps(
     cutoff: _dt.date,
     today: _dt.date,
     cache_path: Path | None = None,
     offline: bool = False,
     *,
     apply_filters: bool = True,
-) -> list[dict]:
-    """One row per cfp.ninja event whose CFP deadline is on/after *cutoff*.
+) -> list[CFP]:
+    """Collect CFPs whose native deadline is on or after *cutoff*.
 
     Deduplication key is ``(normalized name, cfp_close)`` — the same conference
     can legitimately reappear with a revised deadline.  ``cfp_status`` is ignored
     (it reports ``open`` for years-old rows); the date is the only filter.
     """
     ignored = ignored_topics(apply_filters)
-    rows: list[dict] = []
+    cfps: list[CFP] = []
     seen = set()
     for event in fetch_events(cache_path, offline=offline):
-        close = _parse_date(event.get("cfp_close_at"))
+        close = parse_date(event.get("cfp_close_at"))
         if close is None or (apply_filters and close < cutoff):
             continue
         name = (event.get("name") or "").strip()
@@ -146,30 +136,33 @@ def collect_rows(
             continue
         seen.add(key)
 
-        start = _parse_date(event.get("start_date"))
+        start = parse_date(event.get("start_date"))
         online = bool(event.get("is_online"))
         country = (event.get("country") or "").strip()
         if not country and online:
             country = "Online"
         loc = (event.get("location") or "").strip() or country or "—"
         slug = event.get("slug") or ""
+        event_url = str(event.get("website") or "").strip()
+        cfp_url = f"{CFP_PAGE}/{slug}" if slug else ""
 
-        rows.append(
-            {
-                "name": name,
-                "event_date": start.isoformat() if start else "TBA",
-                "location": loc,
-                "country": country,
-                "cfp_close": close.isoformat(),
-                "topics": tags,
-                "event_url": event.get("website") or "",
-                "cfp_url": f"{CFP_PAGE}/{slug}" if slug else "",
-                "benefits": benefits_of(event),
-            }
+        cfps.append(
+            CFP(
+                name=name,
+                source="cfp.ninja",
+                cfp_url=cfp_url or None,
+                event_url=event_url or None,
+                event_date=start,
+                cfp_close=close,
+                location=loc,
+                country=country or None,
+                topics=tuple(tags),
+                benefits=benefits_of(event),
+            )
         )
 
-    rows.sort(key=lambda r: (r["cfp_close"], r["name"].lower()))
-    return rows
+    cfps.sort(key=lambda cfp: (cfp.cfp_close or _dt.date.min, cfp.name.lower()))
+    return cfps
 
 
 class CfpNinjaSource:
@@ -181,14 +174,14 @@ class CfpNinjaSource:
     def get_cfps(self, filters: CFPFilters) -> list[CFP]:
         cutoff = filters.close_on_or_after or _dt.date.min
         today = filters.as_of
-        rows = collect_rows(
+        cfps = _collect_cfps(
             cutoff,
             today,
             self.context.cache,
             offline=self.context.offline,
             apply_filters=filters.apply_source_filters,
         )
-        return cfps_from_rows(rows, source=self.name, filters=filters)
+        return apply_common_filters(cfps, filters)
 
 
 def main() -> int:
@@ -212,24 +205,25 @@ def main() -> int:
     today = _dt.date.fromisoformat(args.today)
     cutoff = today - _dt.timedelta(days=30 * max(1, args.months_back))
 
-    rows = [
-        {**row, "source": "cfp.ninja"}
-        for row in collect_rows(cutoff, today, Path(args.cache), offline=args.offline)
-    ]
+    context = SourceContext(
+        cache=Path(args.cache), input_dir=Path("input"), offline=args.offline
+    )
+    filters = CFPFilters.current(today, cutoff, ignored_topics())
+    cfps = CfpNinjaSource(context).get_cfps(filters)
 
     data_dir = Path(args.out).resolve()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from cfp_writer import emit_rows, summary_line
+    from cfp_writer import emit_cfps, summary_line
 
-    counts = emit_rows(
+    counts = emit_cfps(
         data_dir,
-        rows,
+        cfps,
         manifest=Path(args.manifest) if args.manifest else None,
         superseded_manifest=Path(args.superseded_manifest) if args.superseded_manifest else None,
         today=args.today,
     )
 
-    print(summary_line("cfp.ninja", len(rows), counts["new"], counts["updated"],
+    print(summary_line("cfp.ninja", len(cfps), counts["new"], counts["updated"],
                        counts["unchanged"] + counts["skipped"]))
     return 0
 

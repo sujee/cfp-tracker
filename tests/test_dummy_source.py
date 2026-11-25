@@ -42,6 +42,8 @@ class DummySourceTest(unittest.TestCase):
         )
         self.assertIsNone(cfps[1].event_date)
         self.assertIsNone(cfps[1].cfp_close)
+        self.assertEqual(cfps[1].event_date_value, "TBA")
+        self.assertEqual(cfps[1].cfp_close_value, "Unstated")
 
     def test_broad_mode_applies_custom_cutoff_and_topic_filters(self) -> None:
         filters = CFPFilters(
@@ -55,13 +57,13 @@ class DummySourceTest(unittest.TestCase):
             ["Dummy Closed Workshop 2027", "Dummy Unscheduled Meetup"],
         )
 
-    def test_common_coordinator_and_legacy_serialization(self) -> None:
+    def test_common_coordinator_exposes_typed_cfps(self) -> None:
         collection = get_cfps([source()], CFPFilters.all(TODAY))
         self.assertEqual(len(collection.cfps), 4)
-        self.assertEqual(len(collection.rows_by_source["dummy"]), 4)
-        self.assertEqual(collection.rows[0]["source"], "dummy")
-        self.assertEqual(collection.rows[0]["languages"], [])
-        self.assertEqual(collection.rows[0]["benefits"], [])
+        self.assertEqual(len(collection.by_source["dummy"]), 4)
+        self.assertEqual(collection.cfps[0].source, "dummy")
+        self.assertEqual(collection.cfps[0].languages, ())
+        self.assertEqual(collection.cfps[0].benefits, ())
 
     def test_source_is_unregistered_by_default(self) -> None:
         self.assertNotIn("dummy", sources.SOURCE_NAMES)

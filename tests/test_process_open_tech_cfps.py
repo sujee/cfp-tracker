@@ -18,10 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests" / "fixtures" / "open-tech-cfps"
 sys.path.insert(0, str(ROOT / "src"))
 
-import cfp_writer as cw
 import config
 from cfp import CFP, CFPFilters
 from source_api import SourceContext
+import cfp_writer as cw
 
 
 def load_module(path: Path, name: str):
@@ -57,7 +57,7 @@ class OpenTechTestCase(unittest.TestCase):
             raise AssertionError(f"unexpected URL: {url}")
 
         with mock.patch.object(potc, "_fetch_json", side_effect=fake_fetch):
-            return potc.collect_rows(cutoff, apply_filters=apply_filters)
+            return potc._collect_cfps(cutoff, apply_filters=apply_filters)
 
 
 class TestFetchCache(OpenTechTestCase):
@@ -177,17 +177,17 @@ class TestDatesAndBenefits(OpenTechTestCase):
                 "fee": "free for speakers",
             }
         }
-        self.assertEqual(potc.benefits_of(event), ["travel", "hotel"])
-        self.assertEqual(potc.benefits_of({"perks": {"fee": "free for speakers"}}), [])
-        self.assertEqual(potc.benefits_of({"perks": {"travel": "not covered"}}), [])
-        self.assertEqual(potc.benefits_of({"perks": None}), [])
+        self.assertEqual(potc.benefits_of(event), ("travel", "hotel"))
+        self.assertEqual(potc.benefits_of({"perks": {"fee": "free for speakers"}}), ())
+        self.assertEqual(potc.benefits_of({"perks": {"travel": "not covered"}}), ())
+        self.assertEqual(potc.benefits_of({"perks": None}), ())
 
 
-class TestCollectRows(OpenTechTestCase):
+class TestCollectCfps(OpenTechTestCase):
     def test_real_fixtures_filter_sort_and_map_fields(self) -> None:
-        rows = self.collect()
+        cfps = self.collect()
         self.assertEqual(
-            [row["name"] for row in rows],
+            [cfp.name for cfp in cfps],
             [
                 "6th Annual North Carolina Cybersecurity Symposium",
                 "Atlanta Hardware Builders",
@@ -195,44 +195,45 @@ class TestCollectRows(OpenTechTestCase):
                 "Agile On The Beach 2027",
             ],
         )
-        self.assertNotIn("VKU-Gipfel 2027", {row["name"] for row in rows})
+        self.assertNotIn("VKU-Gipfel 2027", {cfp.name for cfp in cfps})
 
-        atlanta = rows[1]
-        self.assertEqual(atlanta["event_date"], "2026-12-03")
-        self.assertEqual(atlanta["country"], "USA")
-        self.assertEqual(atlanta["cfp_close"], "2026-11-12")
+        atlanta = cfps[1]
+        self.assertEqual(atlanta.event_date, datetime.date(2026, 12, 3))
+        self.assertEqual(atlanta.country, "USA")
+        self.assertEqual(atlanta.cfp_close, datetime.date(2026, 11, 12))
         self.assertEqual(
-            atlanta["cfp_url"], "https://sessionize.com/atlanta-hardware-builders/"
+            atlanta.cfp_url, "https://sessionize.com/atlanta-hardware-builders/"
         )
 
-        online = rows[2]
-        self.assertEqual(online["event_date"], "TBA")
-        self.assertEqual(online["location"], "Online")
-        self.assertEqual(online["country"], "Online")
-        self.assertEqual(online["topics"], ["azure", "data", "microsoft"])
+        online = cfps[2]
+        self.assertIsNone(online.event_date)
+        self.assertEqual(online.event_date_value, "TBA")
+        self.assertEqual(online.location, "Online")
+        self.assertEqual(online.country, "Online")
+        self.assertEqual(online.topics, ("azure", "data", "microsoft"))
 
-        agile = rows[3]
-        self.assertEqual(agile["country"], "UK")
-        self.assertEqual(agile["benefits"], ["travel", "hotel"])
-        self.assertEqual(agile["cfp_close"], "2026-11-15")
+        agile = cfps[3]
+        self.assertEqual(agile.country, "UK")
+        self.assertEqual(agile.benefits, ("travel", "hotel"))
+        self.assertEqual(agile.cfp_close, datetime.date(2026, 11, 15))
 
-        recently_closed = rows[0]
-        self.assertEqual(recently_closed["event_url"], "")
-        self.assertEqual(recently_closed["benefits"], [])  # a waived fee is not an honorarium
+        recently_closed = cfps[0]
+        self.assertIsNone(recently_closed.event_url)
+        self.assertEqual(recently_closed.benefits, ())  # a waived fee is not an honorarium
 
     def test_cutoff_includes_the_whole_cutoff_utc_date(self) -> None:
-        rows = self.collect(cutoff=datetime.date(2026, 11, 12))
-        names = {row["name"] for row in rows}
+        cfps = self.collect(cutoff=datetime.date(2026, 11, 12))
+        names = {cfp.name for cfp in cfps}
         self.assertIn("Atlanta Hardware Builders", names)
         self.assertNotIn("6th Annual North Carolina Cybersecurity Symposium", names)
 
     def test_duplicate_open_and_closed_record_imports_once(self) -> None:
         closed = copy.deepcopy(CLOSED)
         closed["cfps"].append(copy.deepcopy(OPEN["cfps"][0]))
-        rows = self.collect(closed_data=closed)
-        self.assertEqual(len(rows), 4)
+        cfps = self.collect(closed_data=closed)
+        self.assertEqual(len(cfps), 4)
         self.assertEqual(
-            sum(row["name"] == "Atlanta Hardware Builders" for row in rows), 1
+            sum(cfp.name == "Atlanta Hardware Builders" for cfp in cfps), 1
         )
 
     def test_same_name_and_deadline_uses_the_newest_record(self) -> None:
@@ -242,34 +243,34 @@ class TestCollectRows(OpenTechTestCase):
         other["url"] = "https://sessionize.com/atlanta-hardware-builders-another-edition/"
         other["updated"] = "2026-11-11T00:00:00Z"
         opened["cfps"].append(other)
-        rows = self.collect(open_data=opened)
-        atlanta = [row for row in rows if row["name"] == "Atlanta Hardware Builders"]
+        cfps = self.collect(open_data=opened)
+        atlanta = [cfp for cfp in cfps if cfp.name == "Atlanta Hardware Builders"]
         self.assertEqual(len(atlanta), 1)
-        self.assertEqual(atlanta[0]["cfp_url"], other["url"])
+        self.assertEqual(atlanta[0].cfp_url, other["url"])
 
     def test_requires_name_and_cfp_url(self) -> None:
         opened = copy.deepcopy(OPEN)
         opened["cfps"][0]["url"] = ""
         opened["cfps"][1]["name"] = "  "
-        rows = self.collect(open_data=opened)
-        self.assertEqual({row["name"] for row in rows[1:]}, {"Agile On The Beach 2027"})
-        self.assertEqual(len(rows), 2)
+        cfps = self.collect(open_data=opened)
+        self.assertEqual({cfp.name for cfp in cfps[1:]}, {"Agile On The Beach 2027"})
+        self.assertEqual(len(cfps), 2)
 
     def test_ignore_topics_checks_names_and_tags(self) -> None:
         with mock.patch.object(config, "IGNORE_TOPICS", ["agile", "azure"]):
-            rows = self.collect()
-        self.assertNotIn("Agile On The Beach 2027", {row["name"] for row in rows})
-        self.assertNotIn("PASSMN Monthly Meetings 2026", {row["name"] for row in rows})
-        self.assertEqual(len(rows), 2)
+            cfps = self.collect()
+        self.assertNotIn("Agile On The Beach 2027", {cfp.name for cfp in cfps})
+        self.assertNotIn("PASSMN Monthly Meetings 2026", {cfp.name for cfp in cfps})
+        self.assertEqual(len(cfps), 2)
 
     def test_collection_can_bypass_configured_topic_filters(self) -> None:
         with mock.patch.object(config, "IGNORE_TOPICS", ["agile", "azure"]):
-            rows = self.collect(apply_filters=False)
-        names = {row["name"] for row in rows}
+            cfps = self.collect(apply_filters=False)
+        names = {cfp.name for cfp in cfps}
         self.assertIn("Agile On The Beach 2027", names)
         self.assertIn("PASSMN Monthly Meetings 2026", names)
         self.assertIn("VKU-Gipfel 2027", names)
-        self.assertEqual(len(rows), 5)
+        self.assertEqual(len(cfps), 5)
 
     def test_malformed_feed_fails_instead_of_silently_importing_nothing(self) -> None:
         with self.assertRaisesRegex(ValueError, "cfps list"):
@@ -286,15 +287,22 @@ class TestOpenTechCfpsSource(unittest.TestCase):
 
     def test_get_cfps_forwards_arguments_and_returns_typed_results(self) -> None:
         filters = CFPFilters(
-            as_of=self.today, close_on_or_after=CUTOFF, apply_source_filters=True
+            as_of=self.today,
+            close_on_or_after=CUTOFF,
+            excluded_topics=frozenset({"excluded"}),
+            apply_source_filters=True,
         )
-        rows = [{
-            "name": "Typed Conference",
-            "event_date": "2027-01-10",
-            "cfp_close": "2026-12-01",
-            "cfp_url": "https://example.test/cfp",
-        }]
-        with mock.patch.object(potc, "collect_rows", return_value=rows) as collect:
+        cfps = [
+            CFP(
+                name="Typed Conference",
+                source="open-tech-cfps",
+                event_date=datetime.date(2027, 1, 10),
+                cfp_close=datetime.date(2026, 12, 1),
+                cfp_url="https://example.test/cfp",
+            ),
+            CFP(name="Excluded Conference", source="open-tech-cfps"),
+        ]
+        with mock.patch.object(potc, "_collect_cfps", return_value=cfps) as collect:
             result = self.source.get_cfps(filters)
 
         self.assertIs(self.source.context, self.context)
@@ -304,15 +312,12 @@ class TestOpenTechCfpsSource(unittest.TestCase):
             offline=True,
             apply_filters=True,
         )
-        self.assertEqual(len(result), 1)
-        self.assertIsInstance(result[0], CFP)
-        self.assertEqual(result[0].name, "Typed Conference")
-        self.assertEqual(result[0].source, "open-tech-cfps")
+        self.assertEqual(result, [cfps[0]])
         self.assertEqual(result[0].cfp_close, datetime.date(2026, 12, 1))
 
     def test_get_cfps_defaults_to_the_minimum_cutoff(self) -> None:
         filters = CFPFilters(as_of=self.today)
-        with mock.patch.object(potc, "collect_rows", return_value=[]) as collect:
+        with mock.patch.object(potc, "_collect_cfps", return_value=[]) as collect:
             self.assertEqual(self.source.get_cfps(filters), [])
 
         collect.assert_called_once_with(

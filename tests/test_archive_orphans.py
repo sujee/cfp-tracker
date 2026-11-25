@@ -7,6 +7,7 @@ Run from the project folder:
 """
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import json
 import sys
@@ -406,8 +407,14 @@ class TestNotePathAndManifest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp)
-            row = {"name": "PyTexas 2027", "cfp_close": "2027-01-15", "event_date": "2027-04-16"}
-            p = note_path(data, row)
+            from cfp import CFP
+            cfp = CFP(
+                name="PyTexas 2027",
+                source="manual",
+                cfp_close=datetime.date(2027, 1, 15),
+                event_date=datetime.date(2027, 4, 16),
+            )
+            p = note_path(data, cfp)
             self.assertEqual(p, data / "2027" / "2027-01-15_pytexas-2027.md")
             mf = data / "manifest.json"
             write_manifest(mf, [p], data)

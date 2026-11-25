@@ -10,8 +10,11 @@ from collections import Counter
 import sys
 from pathlib import Path
 
-from reconcile import reconcile_rows
-from sources import SOURCE_NAMES, RunContext, collect_source, cutoff_for
+from cfp import CFPFilters
+from reconcile import reconcile_cfps
+from source_api import SourceContext, get_cfps
+from source_filters import ignored_topics
+from sources import SOURCE_NAMES, cutoff_for, registered_sources
 
 BOLD = "\033[1m"
 RESET = "\033[0m"
@@ -288,13 +291,13 @@ def main() -> int:
     input_dir = Path(args.input).resolve()
     archive_dir = Path(args.archive).resolve() if args.archive else data_dir.parent / "archived"
     today = datetime.date.fromisoformat(args.today)
-    context = RunContext(
-        today=today,
-        cutoff=cutoff_for(today, args.months_back, args.past_days),
+    cutoff = cutoff_for(today, args.months_back, args.past_days)
+    context = SourceContext(
         cache=Path(args.cache).resolve(),
         input_dir=input_dir,
         offline=args.offline,
     )
+    filters = CFPFilters.current(today, cutoff, ignored_topics())
 
     available = []
     for name in selected:
@@ -305,19 +308,22 @@ def main() -> int:
             continue
         available.append(name)
 
-    rows_by_source = {}
+    cfps_by_source = {}
     for name in available:
         print(f"> collecting {name}")
         try:
-            rows_by_source[name] = collect_source(name, context)
+            collection = get_cfps(
+                registered_sources(context, [name]), filters, strict=True
+            )
+            cfps_by_source.update(collection.by_source)
         except Exception as exc:
             print(f"source failed before note writes: {name}: {exc}", file=sys.stderr)
             return 1
 
     try:
-        result = reconcile_rows(
+        result = reconcile_cfps(
             data_dir,
-            rows_by_source,
+            cfps_by_source,
             today=args.today,
             skipped_sources=skipped_sources,
         )
@@ -328,7 +334,7 @@ def main() -> int:
                 archive_dir,
                 result,
                 skipped_sources,
-                retain_after=context.cutoff,
+                retain_after=cutoff,
             )
             archived = len(moved)
     except (OSError, ValueError) as exc:

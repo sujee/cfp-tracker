@@ -14,6 +14,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+import datetime
+from cfp import CFP
 import cfp_writer as writer
 
 
@@ -31,16 +33,16 @@ class LinkCheckerTest(unittest.TestCase):
     def test_reads_cfp_and_event_urls_from_note_directories(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp)
-            row = {
-                "name": "Example Summit 2027",
-                "event_date": "2027-04-01",
-                "cfp_close": "2027-01-01",
-                "location": "Online",
-                "source": "manual",
-                "event_url": "https://example.test/event",
-                "cfp_url": "https://example.test/cfp",
-            }
-            writer.upsert(data, row)
+            cfp = CFP(
+                name="Example Summit 2027",
+                source="manual",
+                event_date=datetime.date(2027, 4, 1),
+                cfp_close=datetime.date(2027, 1, 1),
+                location="Online",
+                event_url="https://example.test/event",
+                cfp_url="https://example.test/cfp",
+            )
+            writer.upsert(data, cfp)
             (data / "project.md").write_text(
                 "---\ntype: project\nlink: https://ignored.test\n---\n",
                 encoding="utf-8",

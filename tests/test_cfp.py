@@ -11,72 +11,48 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from cfp import CFP, CFPFilters, apply_common_filters, cfp_from_row, cfp_to_row
+from cfp import CFP, CFPFilters, apply_common_filters, parse_date
 
 
-class CFPRowConversionTest(unittest.TestCase):
-    def test_round_trip_preserves_source_dates_and_extra_fields(self) -> None:
-        row = {
-            "name": "Example Conference 2027",
-            "event_date": "2027-05-20",
-            "location": "Paris",
-            "country": "France",
-            "cfp_close": "2027-01-02 23:59 AoE",
-            "topics": ["ai", "robotics"],
-            "languages": ["english"],
-            "benefits": ["travel"],
-            "event_url": "https://event.example",
-            "cfp_url": "https://event.example/cfp",
-            "source": "example",
-            "event_type": "conference",
-            "closed": True,
-            "_legacy_event_year": "2026",
-        }
-        cfp = cfp_from_row(row)
-        self.assertEqual(cfp.event_date, datetime.date(2027, 5, 20))
-        self.assertEqual(cfp.cfp_close, datetime.date(2027, 1, 2))
-        self.assertEqual(cfp.topics, ("ai", "robotics"))
-        self.assertTrue(cfp.metadata["closed"])
-        self.assertEqual(cfp_to_row(cfp), row)
-
-    def test_unknown_dates_use_text_instead_of_sentinel_dates(self) -> None:
-        row = {
-            "name": "Unscheduled",
-            "source": "manual",
-            "event_date": "TBA",
-            "cfp_close": "Early 2027",
-        }
-        cfp = cfp_from_row(row)
-        self.assertIsNone(cfp.event_date)
-        self.assertIsNone(cfp.cfp_close)
-        self.assertEqual(cfp_to_row(cfp)["event_date"], "TBA")
-        self.assertEqual(cfp_to_row(cfp)["cfp_close"], "Early 2027")
-
-    def test_round_trip_preserves_empty_but_present_list_keys(self) -> None:
-        row = {
-            "name": "Example",
-            "source": "example",
-            "benefits": [],
-            "languages": [],
-        }
-        converted = cfp_to_row(cfp_from_row(row))
-        self.assertEqual(converted["benefits"], [])
-        self.assertEqual(converted["languages"], [])
+class CFPModelTest(unittest.TestCase):
+    def test_source_date_text_and_typed_dates_are_preserved(self) -> None:
+        cfp = CFP(
+            name="Example Conference 2027",
+            source="example",
+            event_date=datetime.date(2027, 5, 20),
+            cfp_close=datetime.date(2027, 1, 2),
+            cfp_close_text="2027-01-02 23:59 AoE",
+            topics=("ai", "robotics"),
+        )
+        self.assertEqual(cfp.event_date_value, "2027-05-20")
+        self.assertEqual(cfp.cfp_close_value, "2027-01-02 23:59 AoE")
 
     def test_changed_typed_date_replaces_stale_source_text(self) -> None:
-        original = cfp_from_row({
-            "name": "Example",
-            "source": "example",
-            "cfp_close": "2027-01-02 23:59 AoE",
-        })
+        original = CFP(
+            name="Example",
+            source="example",
+            cfp_close=datetime.date(2027, 1, 2),
+            cfp_close_text="2027-01-02 23:59 AoE",
+        )
         changed = replace(original, cfp_close=datetime.date(2027, 1, 3))
-        self.assertEqual(cfp_to_row(changed)["cfp_close"], "2027-01-03")
+        self.assertEqual(changed.cfp_close_value, "2027-01-03")
 
-    def test_direct_model_serializes_unknown_event_date_as_tba(self) -> None:
-        row = cfp_to_row(CFP(name="Example", source="example"))
-        self.assertEqual(row["event_date"], "TBA")
-        self.assertEqual(row["cfp_close"], "")
-        self.assertEqual(row["topics"], [])
+    def test_unknown_dates_use_text_instead_of_sentinel_dates(self) -> None:
+        cfp = CFP(
+            name="Unscheduled",
+            source="manual",
+            event_date_text="TBA",
+            cfp_close_text="Early 2027",
+        )
+        self.assertIsNone(cfp.event_date)
+        self.assertIsNone(cfp.cfp_close)
+        self.assertEqual(cfp.event_date_value, "TBA")
+        self.assertEqual(cfp.cfp_close_value, "Early 2027")
+
+    def test_missing_date_text_has_stable_defaults(self) -> None:
+        cfp = CFP(name="Example", source="example")
+        self.assertEqual(cfp.event_date_value, "TBA")
+        self.assertEqual(cfp.cfp_close_value, "")
 
     def test_metadata_mapping_is_read_only(self) -> None:
         cfp = CFP(name="Example", source="example", metadata={"closed": True})
@@ -88,6 +64,18 @@ class CFPRowConversionTest(unittest.TestCase):
             CFP(name="", source="example")
         with self.assertRaisesRegex(ValueError, "source"):
             CFP(name="Example", source="")
+
+    def test_typed_date_fields_reject_strings(self) -> None:
+        with self.assertRaisesRegex(TypeError, "cfp_close"):
+            CFP(name="Example", source="example", cfp_close="2027-01-01")
+
+    def test_parse_date_accepts_dates_datetimes_and_leading_iso_text(self) -> None:
+        day = datetime.date(2027, 1, 2)
+        self.assertEqual(parse_date(day), day)
+        self.assertEqual(parse_date(datetime.datetime(2027, 1, 2, 3, 4)), day)
+        self.assertEqual(parse_date("2027-01-02 23:59 AoE"), day)
+        self.assertIsNone(parse_date("Early 2027"))
+        self.assertIsNone(parse_date(None))
 
 
 class CommonFilterTest(unittest.TestCase):

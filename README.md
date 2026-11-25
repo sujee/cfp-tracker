@@ -262,7 +262,7 @@ uv run python src/apply-prestige.py --check
 ## Recording Finder
 
 Recording Finder searches for recordings across every registered CFP source.
-It shares the source parsers and current-row selection with CFP Tracker.
+It shares typed CFP collection and current-CFP selection with CFP Tracker.
 It does not change CFP notes.
 
 ```bash
@@ -290,12 +290,15 @@ Run the tests:
 uv run python -m unittest discover -s tests -v
 ```
 
-Each CFP source implements a common class API.
-See `INSTRUCTIONS.md` › **Reuse the CFP source API** for the CFP model and source registration.
+Each CFP source implements a common class API and returns typed `CFP` objects.
+See `INSTRUCTIONS.md` › **Reuse the CFP source API** for usage and source registration.
+See [`docs/source-api-design.md`](docs/source-api-design.md) for the design and Mermaid diagrams.
+`src/dummy_source.py` provides an unregistered example source.
 
 Project details:
 
 - [`docs/README.md`](docs/README.md): pipeline, note format, configuration, and commands.
+- [`docs/source-api-design.md`](docs/source-api-design.md): typed source architecture and diagrams.
 - [`INSTRUCTIONS.md`](INSTRUCTIONS.md): refresh procedure and operating rules.
 - [`AGENTS.md`](AGENTS.md): data shapes, configuration, and preservation rules.
 - [`docs/spec.md`](docs/spec.md): historical specification from 2026-11-09.

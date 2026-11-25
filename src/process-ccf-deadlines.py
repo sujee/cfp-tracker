@@ -7,9 +7,9 @@ import re
 import sys
 from pathlib import Path
 
-from cfp import CFP, CFPFilters, cfps_from_rows
+from cfp import CFP, CFPFilters, apply_common_filters, parse_date
 from http_cache import fetch_json
-from listing_source import conference_start_date, iso_prefix, run_main, with_domain_topics
+from listing_source import conference_start_date, run_main, with_domain_topics
 from source_api import SourceContext
 from source_filters import ignored_topics
 
@@ -58,14 +58,14 @@ def _is_robotics(series: dict) -> bool:
 
 def _rounds(
     edition: dict, cutoff, apply_filters: bool = True
-) -> list[tuple[str, str, str, str]]:
+) -> list[tuple[str, str, datetime.date, str]]:
     rounds = []
     for timeline_entry in edition.get("timeline", []):
         for field, stage in _FIELDS:
             value = timeline_entry.get(field)
             text = str(value or "").strip()
-            close = iso_prefix(text)
-            if not close or (apply_filters and close < cutoff.isoformat()):
+            close = parse_date(text)
+            if close is None or (apply_filters and close < cutoff):
                 continue
             comment = str(timeline_entry.get("comment") or "").strip()
             timezone = str(edition.get("timezone") or "").strip()
@@ -83,11 +83,11 @@ def _location(edition: dict) -> tuple[str, str]:
     return place, ""
 
 
-def collect_rows(
+def _collect_cfps(
     cutoff, today, cache_path=None, offline=False, *, apply_filters: bool = True
-) -> list[dict]:
+) -> list[CFP]:
     ignored = ignored_topics(apply_filters)
-    rows = []
+    cfps: list[CFP] = []
     seen = set()
     for series in _fetch(cache_path, offline):
         if apply_filters and not _is_robotics(series):
@@ -118,19 +118,25 @@ def collect_rows(
                         topics.append("physical ai")
                     topics = with_domain_topics(topics)
                 location, country = _location(edition)
-                rows.append({
-                    "name": name,
-                    "event_date": conference_start_date(edition.get("date")),
-                    "location": location,
-                    "country": country,
-                    "cfp_close": close_text,
-                    "topics": topics,
-                    "event_url": url,
-                    "cfp_url": url,
-                    "event_type": "conference",
-                })
-    rows.sort(key=lambda row: (row["cfp_close"][:10], row["name"].casefold()))
-    return rows
+                cfps.append(
+                    CFP(
+                        name=name,
+                        source=SOURCE,
+                        event_date=parse_date(
+                            conference_start_date(edition.get("date"))
+                        ),
+                        location=location,
+                        country=country or None,
+                        cfp_close=close,
+                        cfp_close_text=close_text,
+                        topics=tuple(topics),
+                        event_url=url or None,
+                        cfp_url=url or None,
+                        event_type="conference",
+                    )
+                )
+    cfps.sort(key=lambda cfp: (cfp.cfp_close or datetime.date.min, cfp.name.casefold()))
+    return cfps
 
 
 class CcfDeadlinesSource:
@@ -140,18 +146,18 @@ class CcfDeadlinesSource:
         self.context = context
 
     def get_cfps(self, filters: CFPFilters) -> list[CFP]:
-        rows = collect_rows(
+        cfps = _collect_cfps(
             filters.close_on_or_after or datetime.date.min,
             filters.as_of,
             self.context.cache,
             self.context.offline,
             apply_filters=filters.apply_source_filters,
         )
-        return cfps_from_rows(rows, source=self.name, filters=filters)
+        return apply_common_filters(cfps, filters)
 
 
 def main() -> int:
-    return run_main(SOURCE, collect_rows)
+    return run_main(CcfDeadlinesSource)
 
 
 if __name__ == "__main__":

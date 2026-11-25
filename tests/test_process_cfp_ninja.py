@@ -51,14 +51,14 @@ TODAY = datetime.date(2026, 11, 2)
 
 class TestParseDate(unittest.TestCase):
     def test_accepts_iso_datetime_and_date(self) -> None:
-        self.assertEqual(pcn._parse_date("2027-11-18T23:59:00Z"), datetime.date(2027, 11, 18))
-        self.assertEqual(pcn._parse_date("2027-03-09T00:00:00Z"), datetime.date(2027, 3, 9))
-        self.assertEqual(pcn._parse_date("2026-11-07"), datetime.date(2026, 11, 7))
+        self.assertEqual(pcn.parse_date("2027-11-18T23:59:00Z"), datetime.date(2027, 11, 18))
+        self.assertEqual(pcn.parse_date("2027-03-09T00:00:00Z"), datetime.date(2027, 3, 9))
+        self.assertEqual(pcn.parse_date("2026-11-07"), datetime.date(2026, 11, 7))
 
     def test_rejects_empty_and_garbage(self) -> None:
-        self.assertIsNone(pcn._parse_date(""))
-        self.assertIsNone(pcn._parse_date(None))
-        self.assertIsNone(pcn._parse_date("sometime"))
+        self.assertIsNone(pcn.parse_date(""))
+        self.assertIsNone(pcn.parse_date(None))
+        self.assertIsNone(pcn.parse_date("sometime"))
 
 
 class TestFetchCache(unittest.TestCase):
@@ -143,7 +143,7 @@ class TestFetchCache(unittest.TestCase):
                 pcn.fetch_events()
 
 
-class TestCollectRows(unittest.TestCase):
+class TestCollectCfps(unittest.TestCase):
     def setUp(self) -> None:
         self._orig = pcn.fetch_events
         pcn.fetch_events = lambda cache_path=None, offline=False: EVENTS
@@ -152,8 +152,8 @@ class TestCollectRows(unittest.TestCase):
         pcn.fetch_events = self._orig
 
     def test_keeps_only_entries_with_a_deadline_on_or_after_cutoff(self) -> None:
-        rows = pcn.collect_rows(CUTOFF, TODAY, None)
-        names = {r["name"] for r in rows}
+        cfps = pcn._collect_cfps(CUTOFF, TODAY, None)
+        names = {cfp.name for cfp in cfps}
         self.assertEqual(
             names,
             {
@@ -168,34 +168,39 @@ class TestCollectRows(unittest.TestCase):
         # SREday Lisbon 2025 Q4 closed 2025-11-13, long before the cutoff.
         self.assertNotIn("SREday Lisbon 2025 Q4", names)
 
-    def test_row_shape_and_submission_url(self) -> None:
-        rows = pcn.collect_rows(CUTOFF, TODAY, None)
-        montevideo = next(r for r in rows if r["name"] == "LLMday Montevideo 2026 Q4")
-        self.assertEqual(montevideo["cfp_close"], "2026-11-07")
-        self.assertEqual(montevideo["event_date"], "2026-12-05")
-        self.assertEqual(montevideo["location"], "World Trade Center Montevideo - Torre 4, Montevideo")
-        self.assertEqual(montevideo["country"], "Uruguay")
-        self.assertEqual(montevideo["event_url"], "https://llmday.com/2026-montevideo-q4/")
-        self.assertEqual(montevideo["cfp_url"], "https://cfp.ninja/e/llmday-2026-montevideo-q4")
-        self.assertEqual(montevideo["topics"], [])
-        self.assertEqual(montevideo["benefits"], [])
+    def test_cfp_fields_and_submission_url(self) -> None:
+        cfps = pcn._collect_cfps(CUTOFF, TODAY, None)
+        montevideo = next(cfp for cfp in cfps if cfp.name == "LLMday Montevideo 2026 Q4")
+        self.assertIsInstance(montevideo, CFP)
+        self.assertEqual(montevideo.source, "cfp.ninja")
+        self.assertEqual(montevideo.cfp_close, datetime.date(2026, 11, 7))
+        self.assertEqual(montevideo.event_date, datetime.date(2026, 12, 5))
+        self.assertEqual(montevideo.location, "World Trade Center Montevideo - Torre 4, Montevideo")
+        self.assertEqual(montevideo.country, "Uruguay")
+        self.assertEqual(montevideo.event_url, "https://llmday.com/2026-montevideo-q4/")
+        self.assertEqual(montevideo.cfp_url, "https://cfp.ninja/e/llmday-2026-montevideo-q4")
+        self.assertEqual(montevideo.topics, ())
+        self.assertEqual(montevideo.benefits, ())
 
     def test_online_event_gets_online_country_and_split_tags(self) -> None:
-        rows = pcn.collect_rows(CUTOFF, TODAY, None)
-        chaos = next(r for r in rows if r["name"] == "Conf42 Chaos Engineering 2027")
-        self.assertEqual(chaos["country"], "Online")
-        self.assertEqual(chaos["location"], "Online")
-        self.assertEqual(chaos["topics"], ["conf42", "chaos-engineering", "sre"])
+        cfps = pcn._collect_cfps(CUTOFF, TODAY, None)
+        chaos = next(cfp for cfp in cfps if cfp.name == "Conf42 Chaos Engineering 2027")
+        self.assertEqual(chaos.country, "Online")
+        self.assertEqual(chaos.location, "Online")
+        self.assertEqual(chaos.topics, ("conf42", "chaos-engineering", "sre"))
 
     def test_same_name_and_deadline_is_deduped(self) -> None:
         dup = dict(EVENTS[0])
-        rows = pcn.collect_rows(CUTOFF, TODAY, None)
-        single = [r for r in rows if r["name"] == "Conf42 Chaos Engineering 2027"]
+        cfps = pcn._collect_cfps(CUTOFF, TODAY, None)
+        single = [cfp for cfp in cfps if cfp.name == "Conf42 Chaos Engineering 2027"]
         self.assertEqual(len(single), 1)
 
         pcn.fetch_events = lambda cache_path=None, offline=False: EVENTS + [dup]
-        again = pcn.collect_rows(CUTOFF, TODAY, None)
-        self.assertEqual(len([r for r in again if r["name"] == "Conf42 Chaos Engineering 2027"]), 1)
+        again = pcn._collect_cfps(CUTOFF, TODAY, None)
+        self.assertEqual(
+            len([cfp for cfp in again if cfp.name == "Conf42 Chaos Engineering 2027"]),
+            1,
+        )
 
     def test_benefits_are_mapped_from_the_flags(self) -> None:
         record = {
@@ -213,63 +218,63 @@ class TestCollectRows(unittest.TestCase):
             "honorarium_provided": True,
         }
         pcn.fetch_events = lambda cache_path=None, offline=False: [record]
-        row = pcn.collect_rows(CUTOFF, TODAY, None)[0]
-        self.assertEqual(row["benefits"], ["travel", "hotel", "honorarium"])
+        cfp = pcn._collect_cfps(CUTOFF, TODAY, None)[0]
+        self.assertEqual(cfp.benefits, ("travel", "hotel", "honorarium"))
 
     def test_results_are_sorted_by_deadline(self) -> None:
-        rows = pcn.collect_rows(CUTOFF, TODAY, None)
-        self.assertEqual([r["cfp_close"] for r in rows], sorted(r["cfp_close"] for r in rows))
+        cfps = pcn._collect_cfps(CUTOFF, TODAY, None)
+        deadlines = [cfp.cfp_close for cfp in cfps]
+        self.assertEqual(deadlines, sorted(deadlines))
 
     def test_collection_can_bypass_configured_topic_filters(self) -> None:
         with mock.patch.object(config, "IGNORE_TOPICS", ["chaos-engineering"]):
-            filtered = pcn.collect_rows(CUTOFF, TODAY, None)
-            unfiltered = pcn.collect_rows(
+            filtered = pcn._collect_cfps(CUTOFF, TODAY, None)
+            unfiltered = pcn._collect_cfps(
                 CUTOFF, TODAY, None, apply_filters=False
             )
 
         name = "Conf42 Chaos Engineering 2027"
-        self.assertNotIn(name, {row["name"] for row in filtered})
-        self.assertIn(name, {row["name"] for row in unfiltered})
-        self.assertIn("SREday Lisbon 2025 Q4", {row["name"] for row in unfiltered})
+        self.assertNotIn(name, {cfp.name for cfp in filtered})
+        self.assertIn(name, {cfp.name for cfp in unfiltered})
+        self.assertIn("SREday Lisbon 2025 Q4", {cfp.name for cfp in unfiltered})
         self.assertEqual(len(unfiltered), len(filtered) + 2)
 
 
 class TestBenefitsOf(unittest.TestCase):
     def test_empty_when_nothing_is_stated(self) -> None:
-        self.assertEqual(pcn.benefits_of({}), [])
+        self.assertEqual(pcn.benefits_of({}), ())
         self.assertEqual(
             pcn.benefits_of({"travel_covered": False, "hotel_covered": False, "honorarium_provided": False}),
-            [],
+            (),
         )
 
     def test_lists_only_the_true_flags(self) -> None:
-        self.assertEqual(pcn.benefits_of({"travel_covered": True}), ["travel"])
+        self.assertEqual(pcn.benefits_of({"travel_covered": True}), ("travel",))
         self.assertEqual(
             pcn.benefits_of({"hotel_covered": True, "honorarium_provided": True}),
-            ["hotel", "honorarium"],
+            ("hotel", "honorarium"),
         )
 
 
 class TestCfpNinjaSource(unittest.TestCase):
-    def test_get_cfps_adapts_rows_and_forwards_context_and_filters(self) -> None:
-        row = {
-            "name": "Benefits Conf 2027",
-            "event_date": "2027-05-01",
-            "location": "Lisbon",
-            "country": "Portugal",
-            "cfp_close": "2027-01-15",
-            "topics": ["python", "ai"],
-            "event_url": "https://benefits.example/",
-            "cfp_url": "https://cfp.ninja/e/benefits-conf-2027",
-            "benefits": ["travel", "hotel", "honorarium"],
-            "source": "cfp.ninja",
-        }
-        excluded = {
-            **row,
-            "name": "Excluded Conf 2027",
-            "topics": ["excluded"],
-            "cfp_url": "https://cfp.ninja/e/excluded-conf-2027",
-        }
+    def test_get_cfps_filters_typed_results_and_forwards_context(self) -> None:
+        item = CFP(
+            name="Benefits Conf 2027",
+            source="cfp.ninja",
+            event_date=datetime.date(2027, 5, 1),
+            cfp_close=datetime.date(2027, 1, 15),
+            location="Lisbon",
+            country="Portugal",
+            topics=("python", "ai"),
+            event_url="https://benefits.example/",
+            cfp_url="https://cfp.ninja/e/benefits-conf-2027",
+            benefits=("travel", "hotel", "honorarium"),
+        )
+        excluded = CFP(
+            name="Excluded Conf 2027",
+            source="cfp.ninja",
+            topics=("excluded",),
+        )
         context = SourceContext(
             cache=Path("cache/cfp-ninja"),
             input_dir=Path("input"),
@@ -284,7 +289,7 @@ class TestCfpNinjaSource(unittest.TestCase):
         source = pcn.CfpNinjaSource(context)
 
         with mock.patch.object(
-            pcn, "collect_rows", return_value=[row, excluded]
+            pcn, "_collect_cfps", return_value=[item, excluded]
         ) as collect:
             cfps = source.get_cfps(filters)
 
@@ -296,19 +301,8 @@ class TestCfpNinjaSource(unittest.TestCase):
             offline=True,
             apply_filters=True,
         )
-        self.assertEqual(len(cfps), 1)
+        self.assertEqual(cfps, [item])
         self.assertIsInstance(cfps[0], CFP)
-        cfp = cfps[0]
-        self.assertEqual(cfp.name, row["name"])
-        self.assertEqual(cfp.source, "cfp.ninja")
-        self.assertEqual(cfp.event_date, datetime.date(2027, 5, 1))
-        self.assertEqual(cfp.cfp_close, datetime.date(2027, 1, 15))
-        self.assertEqual(cfp.location, row["location"])
-        self.assertEqual(cfp.country, row["country"])
-        self.assertEqual(cfp.topics, ("python", "ai"))
-        self.assertEqual(cfp.benefits, ("travel", "hotel", "honorarium"))
-        self.assertEqual(cfp.event_url, row["event_url"])
-        self.assertEqual(cfp.cfp_url, row["cfp_url"])
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -37,8 +38,8 @@ def load_module(path: Path, name: str):
 pmi = load_module(ROOT / "src" / "process-manual-input.py", "pmi")
 import cfp_writer as writer  # noqa: E402
 import config  # noqa: E402
-from cfp import CFPFilters  # noqa: E402
-from reconcile import reconcile_rows  # noqa: E402
+from cfp import CFP, CFPFilters  # noqa: E402
+from reconcile import reconcile_cfps  # noqa: E402
 from source_api import SourceContext  # noqa: E402
 
 SAMPLE = (FIX / "input.sample.md").read_text(encoding="utf-8")
@@ -202,7 +203,7 @@ class TestManualInputFiles(unittest.TestCase):
             denied.chmod(0)
             try:
                 with self.assertRaises(PermissionError):
-                    pmi.collect_rows(directory)
+                    pmi._collect_cfps(directory)
             finally:
                 denied.chmod(0o700)
 
@@ -215,7 +216,7 @@ class TestManualInputFiles(unittest.TestCase):
             directory = Path(tmp)
             (directory / "archived").mkdir()
             (directory / "archived" / "binary.dat").write_bytes(b"\xff")
-            self.assertEqual(pmi.collect_rows(directory), [])
+            self.assertEqual(pmi._collect_cfps(directory), [])
 
     def test_cli_reports_missing_input_instead_of_traceback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -226,7 +227,7 @@ class TestManualInputFiles(unittest.TestCase):
                 self.assertEqual(pmi.main(), 1)
 
 
-class TestCollectRows(unittest.TestCase):
+class TestCollectCfps(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.input_dir = Path(self._tmp.name)
@@ -234,7 +235,7 @@ class TestCollectRows(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_returns_normalized_rows_without_writing_notes(self) -> None:
+    def test_returns_normalized_cfps_without_writing_notes(self) -> None:
         (self.input_dir / "manual.md").write_text("""\
 | Conf Name | Location | CFP Open | CFP Close | Event/Dates | Topics |
 | --- | --- | --- | --- | --- | --- |
@@ -245,27 +246,31 @@ class TestCollectRows(unittest.TestCase):
             mock.patch("cfp_writer.upsert_counted") as upsert_counted,
             mock.patch("cfp_writer.upsert") as upsert,
         ):
-            rows = pmi.collect_rows(self.input_dir)
+            cfps = pmi._collect_cfps(self.input_dir)
 
         upsert_counted.assert_not_called()
         upsert.assert_not_called()
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0]["event_date"], "TBA")
-        self.assertEqual(rows[1]["event_date"], "TBA")
-        self.assertEqual(rows[0]["cfp_close"], "Dec 2026")
-        self.assertEqual(rows[1]["cfp_close"], "Early 2027")
-        self.assertEqual(rows[0]["topics"], ["AI", "Agents"])
-        self.assertEqual(rows[0]["source"], "manual")
-        self.assertEqual(rows[0]["country"], "")
+        self.assertEqual(len(cfps), 2)
+        self.assertTrue(all(isinstance(cfp, CFP) for cfp in cfps))
+        self.assertIsNone(cfps[0].event_date)
+        self.assertIsNone(cfps[1].event_date)
+        self.assertEqual(cfps[0].event_date_value, "TBA")
+        self.assertEqual(cfps[1].event_date_value, "TBA")
+        self.assertIsNone(cfps[0].cfp_close)
+        self.assertEqual(cfps[0].cfp_close_value, "Dec 2026")
+        self.assertEqual(cfps[1].cfp_close_value, "Early 2027")
+        self.assertEqual(cfps[0].topics, ("AI", "Agents"))
+        self.assertEqual(cfps[0].source, "manual")
+        self.assertIsNone(cfps[0].country)
 
     def test_collection_can_bypass_configured_topic_filters(self) -> None:
         (self.input_dir / "manual.md").write_text(SAMPLE, encoding="utf-8")
         with mock.patch.object(config, "IGNORE_TOPICS", ["qcon"]):
-            filtered = pmi.collect_rows(self.input_dir)
-            unfiltered = pmi.collect_rows(self.input_dir, apply_filters=False)
+            filtered = pmi._collect_cfps(self.input_dir)
+            unfiltered = pmi._collect_cfps(self.input_dir, apply_filters=False)
 
-        self.assertNotIn("QCon London 2027", {row["name"] for row in filtered})
-        self.assertIn("QCon London 2027", {row["name"] for row in unfiltered})
+        self.assertNotIn("QCon London 2027", {cfp.name for cfp in filtered})
+        self.assertIn("QCon London 2027", {cfp.name for cfp in unfiltered})
         self.assertEqual(len(unfiltered), len(filtered) + 1)
 
     def test_legacy_free_text_year_keeps_identity_and_curation_with_tba_date(self) -> None:
@@ -274,17 +279,19 @@ class TestCollectRows(unittest.TestCase):
 | --- | --- | --- | --- | --- | --- |
 | Example Conf | Online | Oct 2026 | Unstated | Spring 2027 | AI |
 """, encoding="utf-8")
-        rows = pmi.collect_rows(self.input_dir)
+        cfps = pmi._collect_cfps(self.input_dir)
 
-        self.assertEqual(len(rows), 1)
-        current = rows[0]
-        self.assertEqual(current["event_date"], "TBA")
-        self.assertEqual(current["cfp_close"], "Unstated")
-        self.assertEqual(current["cfp_url"], "")
-        self.assertEqual(current["_legacy_event_year"], "2027")
+        self.assertEqual(len(cfps), 1)
+        current = cfps[0]
+        self.assertIsNone(current.event_date)
+        self.assertEqual(current.event_date_value, "TBA")
+        self.assertIsNone(current.cfp_close)
+        self.assertEqual(current.cfp_close_value, "Unstated")
+        self.assertIsNone(current.cfp_url)
+        self.assertEqual(current.metadata["_legacy_event_year"], "2027")
 
         data = self.input_dir / "data"
-        legacy = {**current, "event_date": "Spring 2027"}
+        legacy = replace(current, event_date_text="Spring 2027")
         self.assertEqual(writer.upsert(data, legacy, today="2026-11-01"), "new")
         legacy_path = data / "2027/2027_example-conf.md"
         self.assertTrue(legacy_path.is_file())
@@ -296,7 +303,7 @@ class TestCollectRows(unittest.TestCase):
             encoding="utf-8",
         )
 
-        result = reconcile_rows(data, {"manual": [current]}, today="2026-11-12")
+        result = reconcile_cfps(data, {"manual": [current]}, today="2026-11-12")
 
         self.assertEqual(result.summaries["manual"]["updated"], 1)
         self.assertEqual(result.produced, {"2027/2027_example-conf.md"})
@@ -309,7 +316,7 @@ class TestCollectRows(unittest.TestCase):
         self.assertIn("Keep this curation.", body)
         self.assertNotIn("Spring 2027", legacy_path.read_text(encoding="utf-8"))
 
-        second = reconcile_rows(data, {"manual": [current]}, today="2026-11-13")
+        second = reconcile_cfps(data, {"manual": [current]}, today="2026-11-13")
         self.assertEqual(second.summaries["manual"]["unchanged"], 1)
 
     def test_broad_watchlist_keeps_closed_candidate_and_status(self) -> None:
@@ -324,13 +331,14 @@ class TestCollectRows(unittest.TestCase):
             closed=True,
         )
         with mock.patch.object(pmi.watchlist, "resolve", return_value=result) as resolve:
-            rows = pmi.collect_rows(self.input_dir, apply_filters=False)
+            cfps = pmi._collect_cfps(self.input_dir, apply_filters=False)
 
         self.assertTrue(resolve.call_args.kwargs["include_closed"])
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["cfp_url"], "https://past.example/cfp")
-        self.assertEqual(rows[0]["cfp_close"], "2020-01-01")
-        self.assertTrue(rows[0]["closed"])
+        self.assertEqual(len(cfps), 1)
+        self.assertEqual(cfps[0].cfp_url, "https://past.example/cfp")
+        self.assertEqual(cfps[0].cfp_close, datetime.date(2020, 1, 1))
+        self.assertEqual(cfps[0].cfp_close_value, "2020-01-01")
+        self.assertTrue(cfps[0].metadata["closed"])
 
     def test_watchlist_failure_raises_without_calling_note_writer(self) -> None:
         (self.input_dir / "manual.md").write_text(
@@ -345,7 +353,7 @@ class TestCollectRows(unittest.TestCase):
             mock.patch("cfp_writer.upsert") as upsert,
         ):
             with self.assertRaisesRegex(RuntimeError, "Down.*TimeoutError"):
-                pmi.collect_rows(self.input_dir)
+                pmi._collect_cfps(self.input_dir)
 
         upsert_counted.assert_not_called()
         upsert.assert_not_called()
@@ -353,7 +361,7 @@ class TestCollectRows(unittest.TestCase):
     def test_missing_input_directory_raises(self) -> None:
         missing = self.input_dir / "missing"
         with self.assertRaisesRegex(FileNotFoundError, "input directory not found"):
-            pmi.collect_rows(missing)
+            pmi._collect_cfps(missing)
 
 
 class TestManualInputSource(unittest.TestCase):
@@ -365,14 +373,20 @@ class TestManualInputSource(unittest.TestCase):
         filters = CFPFilters(
             as_of=datetime.date(2026, 11, 24), apply_source_filters=True
         )
-        rows = [{"name": "Manual Conf", "cfp_close": "2026-12-01"}]
+        collected = [
+            CFP(
+                name="Manual Conf",
+                source="manual",
+                cfp_close=datetime.date(2026, 12, 1),
+            )
+        ]
 
-        with mock.patch.object(pmi, "collect_rows", return_value=rows) as collect_rows:
+        with mock.patch.object(pmi, "_collect_cfps", return_value=collected) as collect_cfps:
             cfps = source.get_cfps(filters)
 
         self.assertEqual(source.name, "manual")
         self.assertIs(source.context, context)
-        collect_rows.assert_called_once_with(
+        collect_cfps.assert_called_once_with(
             context.input_dir,
             cache=context.cache,
             today=filters.as_of,
@@ -389,8 +403,14 @@ class TestManualInputSource(unittest.TestCase):
         filters = CFPFilters.current(
             datetime.date(2026, 11, 24), datetime.date(2026, 11, 1)
         )
-        rows = [{"name": "Active manual CFP", "cfp_close": "2026-01-01"}]
-        with mock.patch.object(pmi, "collect_rows", return_value=rows):
+        collected = [
+            CFP(
+                name="Active manual CFP",
+                source="manual",
+                cfp_close=datetime.date(2026, 1, 1),
+            )
+        ]
+        with mock.patch.object(pmi, "_collect_cfps", return_value=collected):
             cfps = source.get_cfps(filters)
         self.assertEqual(len(cfps), 1)
         self.assertEqual(cfps[0].cfp_close, datetime.date(2026, 1, 1))

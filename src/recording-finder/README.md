@@ -91,24 +91,32 @@ An approval never bypasses those checks.
 
 ## Shared source API
 
-Both consumers use the source classes registered in `src/sources.py`.
+Both consumers use typed source classes and the common coordinator.
 They do not invoke source adapter CLIs.
-Recording Finder currently uses the compatibility wrapper:
 
 ```python
-from sources import RunContext, collect_cfps
+import datetime
+from pathlib import Path
 
-collection = collect_cfps(
-    context,
-    apply_filters=False,
-    strict=False,
-)
+from cfp import CFPFilters
+from source_api import SourceContext, get_cfps
+from sources import SOURCE_NAMES, registered_sources
+
+today = datetime.date.today()
+context = SourceContext(cache=Path("cache/sources"), input_dir=Path("input"))
+selected = registered_sources(context, SOURCE_NAMES)
+collection = get_cfps(selected, CFPFilters.all(today), strict=False)
 ```
 
-`collection.by_source` contains typed `CFP` objects.
+`collection.by_source` contains typed CFP lists grouped by source name.
 `collection.cfps` flattens those objects in source iteration order.
-`collection.rows_by_source` converts them for the existing reconciler and reports.
 `collection.errors` contains source exceptions in non-strict mode.
 `collection.error_messages` provides serializable error text.
 CFP Tracker uses strict mode with its normal filters.
-New consumers should use the class API described in `INSTRUCTIONS.md` › **Reuse the CFP source API**.
+The reconciler and Recording Finder consume typed CFPs directly.
+The `source_row` report field is only a JSON serialization of a typed CFP.
+`collected-cfps.json` uses typed CFP field names, including optional date-text fields.
+Report `source_row` objects omit empty `benefits` and `languages` values.
+
+See `INSTRUCTIONS.md` › **Reuse the CFP source API** for usage.
+See `docs/source-api-design.md` for the design and Mermaid diagrams.

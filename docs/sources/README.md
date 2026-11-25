@@ -15,12 +15,17 @@ Source notes verified 2026-11-11 unless a detail page says otherwise. Each sourc
 | [Open Tech CFPs](open-tech-cfps.md) | `api/open.json`, `api/closed.json` | CC BY 4.0; Sessionize-derived; filter `cfp_close_utc`; fills gaps below adato-tracker. |
 | [Manual](manual.md) | Every file under `input/`, except `input/archived/` | Tables and website checklists; highest priority. |
 
-Among rows in the current run, priority is `manual` > `developers.events` > `cfp.ninja` >
+Among typed CFPs in the current run, priority is `manual` > `developers.events` > `cfp.ninja` >
 `python-deadlines` > `agentconfs` > `confs.tech` > `adato-tracker` > `open-tech-cfps` >
 `realtime-embedded-conferences` > `ieee-ras` > `ccf-deadlines`.
 Disabled or unavailable sources retain their unmodified notes. A successful higher-priority
 current row can take ownership from a lower-priority paused note after curation migration.
 See `sources.py` for the canonical registry.
+
+Every implemented source has a class with `get_cfps(filters) -> list[CFP]`.
+See [`../source-api-design.md`](../source-api-design.md) for the architecture and diagrams.
+Use [`../../src/dummy_source.py`](../../src/dummy_source.py) as the implementation example.
+The dummy source is deliberately unregistered.
 
 ## Independent academic listings
 

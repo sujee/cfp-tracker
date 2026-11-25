@@ -29,7 +29,7 @@ import sys
 from html.parser import HTMLParser
 from pathlib import Path
 
-from cfp import CFP, CFPFilters, cfps_from_rows
+from cfp import CFP, CFPFilters, apply_common_filters
 from http_cache import fetch_text
 from source_api import SourceContext
 from source_filters import ignored_topics
@@ -168,21 +168,21 @@ def _validate_page(html: str) -> bool:
     return _validate_rows(_parse_rows(html))
 
 
-def collect_rows(
+def _collect_cfps(
     cutoff: _dt.date,
     today: _dt.date,
     cache_path: Path | None = None,
     offline: bool = False,
     *,
     apply_filters: bool = True,
-) -> list[dict]:
-    """One row per tracker-table entry whose CFP deadline is on/after *cutoff*.
+) -> list[CFP]:
+    """One CFP per tracker-table entry whose deadline is on/after *cutoff*.
 
     Deduplication key is ``(normalized name, cfp_close)`` — the same conference
     can legitimately reappear with a revised deadline.
     """
     ignored = ignored_topics(apply_filters)
-    rows: list[dict] = []
+    cfps: list[CFP] = []
     seen = set()
     table_rows = _parse_rows(_fetch_page(cache_path, offline=offline))
     _validate_rows(table_rows)
@@ -201,7 +201,7 @@ def collect_rows(
             continue
         if any(t in name.lower() for t in ignored):
             continue
-        key = (re.sub(r"[^a-z0-9]", "", name.lower()), close.isoformat())
+        key = (re.sub(r"[^a-z0-9]", "", name.lower()), close)
         if key in seen:
             continue
         seen.add(key)
@@ -210,21 +210,21 @@ def collect_rows(
         else:
             country = ""
             location = ", ".join(p for p in (city, state) if p) or "—"
-        rows.append(
-            {
-                "name": name,
-                "event_date": start.isoformat() if start else "TBA",
-                "location": location,
-                "country": country,
-                "cfp_close": close.isoformat(),
-                "event_url": event_url,
-                "cfp_url": cfp_url,
-                "topics": [],
-            }
+        cfps.append(
+            CFP(
+                name=name,
+                source="adato-tracker",
+                event_date=start,
+                location=location,
+                country=country or None,
+                cfp_close=close,
+                event_url=event_url or None,
+                cfp_url=cfp_url,
+            )
         )
 
-    rows.sort(key=lambda r: (r["cfp_close"], r["name"].lower()))
-    return rows
+    cfps.sort(key=lambda cfp: (cfp.cfp_close or _dt.date.min, cfp.name.lower()))
+    return cfps
 
 
 class AdatoTrackerSource:
@@ -235,14 +235,14 @@ class AdatoTrackerSource:
 
     def get_cfps(self, filters: CFPFilters) -> list[CFP]:
         cutoff = filters.close_on_or_after or _dt.date.min
-        rows = collect_rows(
+        cfps = _collect_cfps(
             cutoff,
             filters.as_of,
             self.context.cache,
             offline=self.context.offline,
             apply_filters=filters.apply_source_filters,
         )
-        return cfps_from_rows(rows, source=self.name, filters=filters)
+        return apply_common_filters(cfps, filters)
 
 
 def main() -> int:
@@ -266,24 +266,25 @@ def main() -> int:
     today = _dt.date.fromisoformat(args.today)
     cutoff = today - _dt.timedelta(days=30 * max(1, args.months_back))
 
-    rows = [
-        {**row, "source": "adato-tracker"}
-        for row in collect_rows(cutoff, today, Path(args.cache), offline=args.offline)
-    ]
+    context = SourceContext(
+        cache=Path(args.cache), input_dir=Path("input"), offline=args.offline
+    )
+    filters = CFPFilters.current(today, cutoff, ignored_topics())
+    cfps = AdatoTrackerSource(context).get_cfps(filters)
 
     data_dir = Path(args.out).resolve()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from cfp_writer import emit_rows, summary_line
+    from cfp_writer import emit_cfps, summary_line
 
-    counts = emit_rows(
+    counts = emit_cfps(
         data_dir,
-        rows,
+        cfps,
         manifest=Path(args.manifest) if args.manifest else None,
         superseded_manifest=Path(args.superseded_manifest) if args.superseded_manifest else None,
         today=args.today,
     )
 
-    print(summary_line("adato-tracker", len(rows), counts["new"], counts["updated"],
+    print(summary_line("adato-tracker", len(cfps), counts["new"], counts["updated"],
                        counts["unchanged"] + counts["skipped"]))
     return 0
 

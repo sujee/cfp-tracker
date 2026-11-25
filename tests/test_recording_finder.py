@@ -16,10 +16,26 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "src" / "recording-finder"))
 
 from agenda import AgendaEvent, MetadataStore, name_key, parse_agenda, url_key
+from cfp import CFP
 from discovery import Discovery, website_candidates, youtube_collection_url
-from runner import discover_one, existing_recording_for_row, render_report, run, unique_conferences
-from sources import CFPCollection
+from runner import discover_one, existing_recording_for_cfp, render_report, run, unique_conferences
+from source_api import CFPCollection
 from verify import YouTubeVerifier, resolve_recording_event
+
+
+def make_cfp(**values) -> CFP:
+    """Build typed test input while retaining unparseable source date text."""
+    for key in ("event_date", "cfp_close"):
+        value = values.get(key)
+        if not isinstance(value, str):
+            continue
+        try:
+            values[key] = datetime.date.fromisoformat(value)
+        except ValueError:
+            values[key] = None
+            values[f"{key}_text"] = value
+    values.setdefault("source", "manual")
+    return CFP(**values)
 
 
 class AgendaTest(unittest.TestCase):
@@ -125,12 +141,12 @@ class VerificationTest(unittest.TestCase):
             AgendaEvent("2025-05-14-PyConUS 2025", "PyConUS 2025", "2025-05-14", "https://us.pycon.org/2025/", "Pittsburgh, PA (USA)"),
             AgendaEvent("2026-05-13-PyConUS 2026", "PyConUS 2026", "2026-05-13", "https://us.pycon.org/2026/", "Pittsburgh, PA (USA)"),
         ]
-        self.row = {
-            "name": "PyConUS 2026",
-            "event_date": "2026-05-13",
-            "location": "Pittsburgh, PA (USA)",
-            "country": "USA",
-        }
+        self.cfp = make_cfp(
+            name="PyConUS 2026",
+            event_date="2026-05-13",
+            location="Pittsburgh, PA (USA)",
+            country="USA",
+        )
 
     def verifier(self) -> YouTubeVerifier:
         return YouTubeVerifier(Path("unused"))
@@ -153,8 +169,8 @@ class VerificationTest(unittest.TestCase):
         }, "live")), mock.patch.object(verifier, "_feed", return_value=(
             [datetime.date(2025, 6, 1)], ["Opening keynote"], ""
         )):
-            verified, reason = verifier.verify(self.candidate(), self.row, self.agenda)
-            reverified, reverify_reason = verifier.verify(verified, self.row, self.agenda)
+            verified, reason = verifier.verify(self.candidate(), self.cfp, self.agenda)
+            reverified, reverify_reason = verifier.verify(verified, self.cfp, self.agenda)
         self.assertEqual(reason, "verified")
         self.assertEqual(reverify_reason, "verified")
         self.assertEqual(reverified["evidence"].count("Playlist metadata confirms"), 1)
@@ -164,7 +180,7 @@ class VerificationTest(unittest.TestCase):
 
     def test_search_result_requires_human_ownership_review(self) -> None:
         candidate = {**self.candidate(), "provider": "youtube-search", "confidence": "needs-verification"}
-        verified, reason = self.verifier().verify(candidate, self.row, self.agenda)
+        verified, reason = self.verifier().verify(candidate, self.cfp, self.agenda)
         self.assertIsNone(verified)
         self.assertIn("manual review", reason)
 
@@ -192,7 +208,7 @@ class VerificationTest(unittest.TestCase):
                 verifier, "_feed", return_value=([datetime.date(2025, 6, 1)], ["Opening keynote"], "")
             ):
                 verified, reason = verifier.verify(
-                    candidate, self.row, [*self.agenda, older], store=store
+                    candidate, self.cfp, [*self.agenda, older], store=store
                 )
         self.assertEqual(reason, "verified")
         self.assertIn("metadata", verified["evidence"])
@@ -204,7 +220,7 @@ class VerificationTest(unittest.TestCase):
         }, "live")):
             verified, reason = verifier.verify(
                 {**self.candidate(), "edition_year": 2026},
-                {**self.row, "name": "PyConUS 2025", "event_date": "2025-05-14"},
+                make_cfp(name="PyConUS 2025", event_date="2025-05-14"),
                 self.agenda,
             )
         self.assertIsNone(verified)
@@ -221,7 +237,7 @@ class VerificationTest(unittest.TestCase):
         }, "live")):
             verified, reason = verifier.verify(
                 {**self.candidate(), "edition_year": 2024},
-                {"name": "Cloud Native StartupFest Europe", "event_date": "2024-03-19"},
+                make_cfp(name="Cloud Native StartupFest Europe", event_date="2024-03-19"),
                 [event],
             )
         self.assertIsNone(verified)
@@ -234,7 +250,7 @@ class VerificationTest(unittest.TestCase):
         }, "live")), mock.patch.object(verifier, "_feed", return_value=(
             [datetime.date(2025, 5, 1)], ["A talk"], ""
         )):
-            verified, reason = verifier.verify(self.candidate(), self.row, self.agenda)
+            verified, reason = verifier.verify(self.candidate(), self.cfp, self.agenda)
         self.assertIsNone(verified)
         self.assertIn("date is unverified", reason)
 
@@ -243,8 +259,8 @@ class VerificationTest(unittest.TestCase):
             AgendaEvent("2025-01-01-DevFest 2025", "DevFest 2025", "2025-01-01", "https://one.test", "Faro (Portugal)"),
             AgendaEvent("2025-01-01-DevFest 2025", "DevFest 2025", "2025-01-01", "https://two.test", "Faro (Portugal)"),
         ]
-        row = {"name": "DevFest 2026", "location": "Faro (Portugal)", "country": "Portugal"}
-        event, reason = resolve_recording_event(row, 2025, events)
+        cfp = make_cfp(name="DevFest 2026", location="Faro (Portugal)", country="Portugal")
+        event, reason = resolve_recording_event(cfp, 2025, events)
         self.assertIsNone(event)
         self.assertIn("ambiguous", reason)
 
@@ -253,8 +269,8 @@ class VerificationTest(unittest.TestCase):
             AgendaEvent("2025-01-01-DevFest Faro 2025", "DevFest Faro 2025", "2025-01-01", "https://one.test", "Faro (Portugal)"),
             AgendaEvent("2025-01-01-DevFest Ismailia 2025", "DevFest Ismailia 2025", "2025-01-01", "https://two.test", "Ismailia (Egypt)"),
         ]
-        row = {"name": "DevFest Ismailia 2026", "event_date": "2026-01-01", "location": "Ismailia (Egypt)"}
-        event, _reason = resolve_recording_event(row, 2025, events)
+        cfp = make_cfp(name="DevFest Ismailia 2026", event_date="2026-01-01", location="Ismailia (Egypt)")
+        event, _reason = resolve_recording_event(cfp, 2025, events)
         self.assertEqual(event.event_id, "2025-01-01-DevFest Ismailia 2025")
 
 
@@ -271,12 +287,12 @@ class ExistingRecordingScopeTest(unittest.TestCase):
                 encoding="utf-8",
             )
             store = MetadataStore(path)
-            row = {
-                "name": "PyConUS 2026", "event_date": "2026-05-13",
-                "event_url": "https://us.pycon.org/2026/", "location": "Long Beach (USA)",
-            }
+            cfp = make_cfp(
+                name="PyConUS 2026", event_date="2026-05-13",
+                event_url="https://us.pycon.org/2026/", location="Long Beach (USA)",
+            )
             discovery = mock.Mock()
-            result = discover_one(row, discovery, mock.Mock(), [event], store, {}, 1)
+            result = discover_one(cfp, discovery, mock.Mock(), [event], store, {}, 1)
         self.assertEqual(result["status"], "already_recorded")
         self.assertEqual(result["recording"], "https://example.test/pycon")
         discovery.website.assert_not_called()
@@ -294,42 +310,42 @@ class ExistingRecordingScopeTest(unittest.TestCase):
                 encoding="utf-8",
             )
             store = MetadataStore(path)
-            row = {"name": "DevFest 2026", "location": "Ismailia (Egypt)"}
-            associated = existing_recording_for_row(row, events, store)
+            cfp = make_cfp(name="DevFest 2026", location="Ismailia (Egypt)")
+            associated = existing_recording_for_cfp(cfp, events, store)
         self.assertIsNone(associated)
 
 
 class DeduplicationTest(unittest.TestCase):
     def test_source_priority_deduplicates_exact_edition_not_series(self) -> None:
         collection = CFPCollection({
-            "open-tech-cfps": [{"name": "Example 2026", "event_date": "2026-01-01", "location": "Online", "source": "open-tech-cfps"}],
-            "manual": [{"name": "Example 2026", "event_date": "2026-01-01", "location": "Online", "source": "manual"}],
-            "developers.events": [{"name": "Example 2025", "event_date": "2025-01-01", "location": "Online", "source": "developers.events"}],
+            "open-tech-cfps": [make_cfp(name="Example 2026", event_date="2026-01-01", location="Online", source="open-tech-cfps")],
+            "manual": [make_cfp(name="Example 2026", event_date="2026-01-01", location="Online", source="manual")],
+            "developers.events": [make_cfp(name="Example 2025", event_date="2025-01-01", location="Online", source="developers.events")],
         }, {})
-        rows = unique_conferences(collection)
-        self.assertEqual(len(rows), 2)
-        current = next(row for row in rows if row["event_date"] == "2026-01-01")
-        self.assertEqual(current["source"], "manual")
+        cfps = unique_conferences(collection)
+        self.assertEqual(len(cfps), 2)
+        current = next(cfp for cfp in cfps if cfp.event_date_value == "2026-01-01")
+        self.assertEqual(current.source, "manual")
 
 
 class AcademicRoundDeduplicationTest(unittest.TestCase):
     def test_cfp_rounds_share_one_recording_search_identity(self) -> None:
-        rows = [
-            {
-                "name": f"ICDCS 2020 ({stage})",
-                "event_date": "2020-07-08",
-                "cfp_close": "2019-12-01" if stage == "abstract" else "2020-01-01",
-                "location": "Singapore",
-                "cfp_url": f"https://example.test/{stage}",
-                "source": "ccf-deadlines",
-            }
+        cfps = [
+            make_cfp(
+                name=f"ICDCS 2020 ({stage})",
+                event_date="2020-07-08",
+                cfp_close="2019-12-01" if stage == "abstract" else "2020-01-01",
+                location="Singapore",
+                cfp_url=f"https://example.test/{stage}",
+                source="ccf-deadlines",
+            )
             for stage in ("abstract", "submission", "decision")
         ]
-        collection = CFPCollection({"ccf-deadlines": rows}, {})
+        collection = CFPCollection({"ccf-deadlines": cfps}, {})
         conferences = unique_conferences(collection)
         self.assertEqual(len(conferences), 1)
-        self.assertEqual(conferences[0]["name"], "ICDCS 2020")
-        self.assertEqual(len(conferences[0]["cfp_round_names"]), 3)
+        self.assertEqual(conferences[0].name, "ICDCS 2020")
+        self.assertEqual(len(conferences[0].metadata["cfp_round_names"]), 3)
 
 
 class ReportTest(unittest.TestCase):
@@ -376,13 +392,13 @@ class EndToEndTest(unittest.TestCase):
                 "event_id,attendees\n2025-05-14-PyConUS 2025,attendees:2500\n",
                 encoding="utf-8",
             )
-            row = {
-                "name": "PyConUS 2025", "event_date": "2025-05-14",
-                "cfp_close": "2024-12-01", "cfp_url": "https://example.test/cfp",
-                "event_url": "https://us.pycon.org/2025/", "location": "Pittsburgh (USA)",
-                "source": "developers.events",
-            }
-            collection = CFPCollection({"developers.events": [row]}, {})
+            cfp = make_cfp(
+                name="PyConUS 2025", event_date="2025-05-14",
+                cfp_close="2024-12-01", cfp_url="https://example.test/cfp",
+                event_url="https://us.pycon.org/2025/", location="Pittsburgh (USA)",
+                source="developers.events",
+            )
+            collection = CFPCollection({"developers.events": [cfp]}, {})
             candidate = {
                 "url": "https://www.youtube.com/playlist?list=PL1",
                 "kind": "youtube-playlist", "provider": "event-website",
@@ -403,7 +419,7 @@ class EndToEndTest(unittest.TestCase):
             discovery = mock.Mock()
             discovery.today = datetime.date(2026, 11, 21)
             discovery.website.return_value = ([candidate], "live")
-            with mock.patch("runner.collect_cfps", return_value=collection), mock.patch(
+            with mock.patch("runner.get_cfps", return_value=collection), mock.patch(
                 "runner.Discovery", return_value=discovery
             ), mock.patch("runner.YouTubeVerifier") as verifier_class:
                 verifier_class.return_value.verify.return_value = (verified, "verified")
@@ -414,6 +430,13 @@ class EndToEndTest(unittest.TestCase):
             self.assertIn("New verified recording discoveries: 1", output.with_suffix(".md").read_text(encoding="utf-8"))
             report = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
             self.assertEqual(report["results"][0]["status"], "added")
+            self.assertEqual(
+                report["results"][0]["source_row"]["event_date"], "2025-05-14"
+            )
+            self.assertEqual(
+                report["results"][0]["source_row"]["source"], "developers.events"
+            )
+            self.assertEqual(report["collection_errors"], {})
             self.assertFalse((root / "data").exists())
 
     def test_partial_collection_returns_nonzero_and_labels_report(self) -> None:
@@ -431,11 +454,15 @@ class EndToEndTest(unittest.TestCase):
                 approvals=None, offline=False, delay=0, workers=1, yt_dlp="skip",
                 first_year=1900, max_editions=1, dry_run=False, output=str(output),
             )
-            collection = CFPCollection({"developers.events": []}, {"developers.events": "offline"})
-            with mock.patch("runner.collect_cfps", return_value=collection):
+            collection = CFPCollection(
+                {"developers.events": []}, {"developers.events": RuntimeError("offline")}
+            )
+            with mock.patch("runner.get_cfps", return_value=collection):
                 status = run(args)
             self.assertEqual(status, 1)
             self.assertIn("partial", output.with_suffix(".md").read_text(encoding="utf-8"))
+            report = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
+            self.assertEqual(report["collection_errors"], {"developers.events": "offline"})
             self.assertEqual(metadata.read_text(encoding="utf-8"), "event_id,attendees\n")
 
 

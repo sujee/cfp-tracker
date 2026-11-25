@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cfp import CFP, CFPFilters, cfps_from_rows
+from cfp import CFP, CFPFilters, apply_common_filters
 from http_cache import fetch_json as _fetch_cached_json
 from source_api import SourceContext
 from source_filters import ignored_topics
@@ -79,11 +79,11 @@ def extract_country_from_location(location: str | None) -> str:
     return match.group(1).strip() if match else ""
 
 
-def event_date_start(dates_ms: List[int]) -> str:
-    """Starting conference date only, clean ISO ``YYYY-MM-DD`` (or ``TBA``)."""
+def event_date_start(dates_ms: List[int]) -> datetime.date | None:
+    """Return the starting conference date, or ``None`` when it is unknown."""
     if not dates_ms:
-        return "TBA"
-    return min(epoch_ms_to_date(ms) for ms in dates_ms).strftime("%Y-%m-%d")
+        return None
+    return min(epoch_ms_to_date(ms) for ms in dates_ms)
 
 
 def compute_cutoff(
@@ -135,11 +135,6 @@ def fetch_json(
 # Merge CFP ↔ Event
 # ---------------------------------------------------------------------------
 
-# Parser rows remain dictionaries for the existing CLI and writer boundary.
-# DevelopersEventsSource converts them to typed CFP objects for API consumers.
-Row = Dict[str, Any]
-
-
 def build_event_index(events: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
     """Index events by normalised ``name``; bare names repeat across editions."""
     index: Dict[str, List[Dict[str, Any]]] = collections.defaultdict(list)
@@ -177,14 +172,14 @@ def select_best_event(
     return sorted(candidates, key=distance)[0]
 
 
-def build_rows(
-    cfps: List[Dict[str, Any]],
+def _build_cfps(
+    entries: List[Dict[str, Any]],
     events: List[Dict[str, Any]],
     cutoff: datetime.date,
     ignored=None,
     apply_filters: bool = True,
-) -> List[Row]:
-    """One enriched row per ``(conference, deadline)`` with ``close >= cutoff``.
+) -> list[CFP]:
+    """Build one enriched CFP per ``(conference, deadline)``.
 
     Deduplication key is ``(normalized name, close_date)`` — some exports
     duplicate the same deadline entry verbatim.  Enrichment pulls conference
@@ -194,10 +189,10 @@ def build_rows(
     if ignored is None:
         ignored = ignored_topics()
     event_index = build_event_index(events)
-    rows: List[Row] = []
+    cfps: list[CFP] = []
     seen: Set[Tuple[str, datetime.date]] = set()
 
-    for entry in cfps:
+    for entry in entries:
         # The feed marks every historical row "open" — date is the only filter.
         until_ms = entry.get("untilDate")
         if until_ms is None:
@@ -234,58 +229,45 @@ def build_rows(
             continue
         languages = [t["value"] for t in tags if t.get("key") == "language" and t.get("value")]
         country = extract_country_from_location(loc) or event.get("country") or ""
+        event_url = event.get("hyperlink") or conf.get("hyperlink") or ""
+        cfp_url = entry.get("link") or ""
 
-        rows.append(
-            {
-                "name": conf.get("name") or "",
-                "close": close_date,
-                "dates": event.get("date") or conf.get("date") or [],
-                "loc": loc,
-                "country": country,
-                "topics": topics,
-                "languages": languages,
-                "event_url": event.get("hyperlink") or conf.get("hyperlink") or "",
-                "cfp_url": entry.get("link") or "",
-            }
+        cfps.append(
+            CFP(
+                name=(conf.get("name") or "").strip(),
+                source="developers.events",
+                cfp_url=cfp_url.strip() or None,
+                event_url=event_url.strip() or None,
+                event_date=event_date_start(event.get("date") or conf.get("date") or []),
+                cfp_close=close_date,
+                location=loc.strip() or None,
+                country=country.strip() or None,
+                topics=tuple(topics),
+                languages=tuple(languages),
+            )
         )
 
-    rows.sort(key=lambda r: (r["close"], r["name"].lower()))
-    return rows
+    cfps.sort(key=lambda cfp: (cfp.cfp_close or datetime.date.min, cfp.name.lower()))
+    return cfps
 
 
-def collect_rows(
+def _collect_cfps(
     cutoff: datetime.date,
     cache_path: Path,
     offline: bool = False,
     *,
     apply_filters: bool = True,
-) -> list[dict]:
-    """Collect normalized note rows without writing any CFP notes."""
-    cfps = fetch_json(cache_path, "all-cfps.json", SRC_URLS["all-cfps.json"], offline)
+) -> list[CFP]:
+    """Collect typed CFPs without writing any notes."""
+    entries = fetch_json(cache_path, "all-cfps.json", SRC_URLS["all-cfps.json"], offline)
     events = fetch_json(cache_path, "all-events.json", SRC_URLS["all-events.json"], offline)
-    rows = []
-    for raw in build_rows(
-        cfps,
+    return _build_cfps(
+        entries,
         events,
         cutoff,
         ignored=ignored_topics(apply_filters),
         apply_filters=apply_filters,
-    ):
-        rows.append(
-            {
-                "name": raw["name"],
-                "event_date": event_date_start(raw["dates"]),
-                "location": raw["loc"],
-                "country": raw["country"],
-                "cfp_close": raw["close"].isoformat(),
-                "topics": raw["topics"],
-                "languages": raw["languages"],
-                "event_url": raw["event_url"],
-                "cfp_url": raw["cfp_url"],
-                "source": "developers.events",
-            }
-        )
-    return rows
+    )
 
 
 class DevelopersEventsSource:
@@ -296,13 +278,13 @@ class DevelopersEventsSource:
 
     def get_cfps(self, filters: CFPFilters) -> list[CFP]:
         cutoff = filters.close_on_or_after or datetime.date.min
-        rows = collect_rows(
+        cfps = _collect_cfps(
             cutoff,
             self.context.cache,
             self.context.offline,
             apply_filters=filters.apply_source_filters,
         )
-        return cfps_from_rows(rows, source=self.name, filters=filters)
+        return apply_common_filters(cfps, filters)
 
 
 # ---------------------------------------------------------------------------
@@ -371,21 +353,25 @@ def main(argv: Optional[List[str]] = None) -> None:
     today = datetime.date.fromisoformat(args.today)
     cutoff = compute_cutoff(today, args.months_back, args.past_days)
 
-    rows = collect_rows(cutoff, Path(args.cache), offline=args.offline)
+    context = SourceContext(
+        cache=Path(args.cache), input_dir=Path("input"), offline=args.offline
+    )
+    filters = CFPFilters.current(today, cutoff, ignored_topics())
+    cfps = DevelopersEventsSource(context).get_cfps(filters)
 
     data_dir = Path(args.out).resolve()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from cfp_writer import emit_rows, summary_line
+    from cfp_writer import emit_cfps, summary_line
 
-    counts = emit_rows(
+    counts = emit_cfps(
         data_dir,
-        rows,
+        cfps,
         manifest=Path(args.manifest) if args.manifest else None,
         superseded_manifest=Path(args.superseded_manifest) if args.superseded_manifest else None,
         today=args.today,
     )
     print(summary_line(
-        "developers.events", len(rows), counts["new"], counts["updated"],
+        "developers.events", len(cfps), counts["new"], counts["updated"],
         counts["unchanged"] + counts["skipped"],
     ))
 

@@ -12,8 +12,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from cfp import CFP, parse_date
 import cfp_writer as writer
-from reconcile import Existing, reconcile_rows, select_current_groups
+from reconcile import Existing, reconcile_cfps, select_current_groups
 
 
 def load_archiver():
@@ -26,7 +27,7 @@ def load_archiver():
 archiver = load_archiver()
 
 
-def row(**overrides) -> dict:
+def cfp(**overrides) -> CFP:
     value = {
         "name": "Example Summit 2027",
         "event_date": "2027-06-01",
@@ -39,15 +40,36 @@ def row(**overrides) -> dict:
         "source": "developers.events",
     }
     value.update(overrides)
-    return value
+    metadata = {
+        key: value.pop(key)
+        for key in list(value)
+        if key.startswith("_") or key == "closed"
+    }
+    return CFP(
+        name=value["name"],
+        source=value["source"],
+        event_url=value["event_url"],
+        cfp_url=value["cfp_url"],
+        event_date=parse_date(value["event_date"]),
+        cfp_close=parse_date(value["cfp_close"]),
+        event_date_text=value["event_date"],
+        cfp_close_text=value["cfp_close"],
+        location=value["location"],
+        country=value["country"],
+        topics=tuple(value["topics"]),
+        languages=tuple(value.get("languages", ())),
+        benefits=tuple(value.get("benefits", ())),
+        event_type=value.get("event_type"),
+        metadata=metadata,
+    )
 
 
 class SelectCurrentGroupsTest(unittest.TestCase):
     def test_same_target_prefers_higher_priority_source(self) -> None:
         groups = select_current_groups(
             {
-                "open-tech-cfps": [row()],
-                "developers.events": [row()],
+                "open-tech-cfps": [cfp(source="open-tech-cfps")],
+                "developers.events": [cfp()],
             }
         )
 
@@ -55,20 +77,20 @@ class SelectCurrentGroupsTest(unittest.TestCase):
         self.assertEqual([candidate.source for candidate in groups[0]], ["developers.events"])
 
     def test_compatible_revisions_prefer_later_deadline(self) -> None:
-        earlier = row(cfp_close="2026-12-01")
-        later = row(cfp_close="2026-12-15")
+        earlier = cfp(cfp_close="2026-12-01")
+        later = cfp(cfp_close="2026-12-15")
 
         groups = select_current_groups({"developers.events": [earlier, later]})
 
         self.assertEqual(len(groups), 1)
         self.assertEqual(
-            [candidate.row["cfp_close"] for candidate in groups[0]],
+            [candidate.cfp.cfp_close_value for candidate in groups[0]],
             ["2026-12-15", "2026-12-01"],
         )
 
     def test_compatible_names_and_normalized_urls_merge(self) -> None:
-        first = row()
-        second = row(
+        first = cfp()
+        second = cfp(
             name="Example Summit and Conference 2027",
             cfp_url="HTTPS://SESSIONIZE.TEST/example-2027/?utm_source=feed",
         )
@@ -79,8 +101,8 @@ class SelectCurrentGroupsTest(unittest.TestCase):
         self.assertEqual(len(groups[0]), 2)
 
     def test_incompatible_names_sharing_a_form_stay_separate(self) -> None:
-        first = row(name="HalfStack Phoenix 2027")
-        second = row(name="HalfStack Vienna 2027")
+        first = cfp(name="HalfStack Phoenix 2027")
+        second = cfp(name="HalfStack Vienna 2027")
 
         groups = select_current_groups({"developers.events": [first, second]})
 
@@ -88,26 +110,26 @@ class SelectCurrentGroupsTest(unittest.TestCase):
         self.assertTrue(all(len(group) == 1 for group in groups))
 
     def test_matching_remains_winner_relative_not_transitive(self) -> None:
-        first = row(name="AI Con")
-        bridge = row(name="Con Europe AI")
-        third = row(name="Con Europe")
-        self.assertTrue(writer._names_compatible(first["name"], bridge["name"]))
-        self.assertTrue(writer._names_compatible(bridge["name"], third["name"]))
-        self.assertFalse(writer._names_compatible(first["name"], third["name"]))
+        first = cfp(name="AI Con")
+        bridge = cfp(name="Con Europe AI")
+        third = cfp(name="Con Europe")
+        self.assertTrue(writer._names_compatible(first.name, bridge.name))
+        self.assertTrue(writer._names_compatible(bridge.name, third.name))
+        self.assertFalse(writer._names_compatible(first.name, third.name))
 
         groups = select_current_groups({"developers.events": [first, bridge, third]})
         group_by_name = {
-            candidate.row["name"]: index
+            candidate.cfp.name: index
             for index, group in enumerate(groups)
             for candidate in group
         }
 
-        self.assertEqual(group_by_name[first["name"]], group_by_name[bridge["name"]])
-        self.assertNotEqual(group_by_name[bridge["name"]], group_by_name[third["name"]])
+        self.assertEqual(group_by_name[first.name], group_by_name[bridge.name])
+        self.assertNotEqual(group_by_name[bridge.name], group_by_name[third.name])
 
     def test_selection_has_no_note_side_effects(self) -> None:
-        rows = {"developers.events": [row()]}
-        original = row()
+        rows = {"developers.events": [cfp()]}
+        original = cfp()
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp) / "data"
             with (
@@ -152,13 +174,13 @@ class ReconcileTest(unittest.TestCase):
         )
 
     def test_deadline_extension_updates_and_renames_existing_note(self) -> None:
-        original = row()
+        original = cfp()
         self.assertEqual(writer.upsert(self.data, original, today="2026-11-01T00:00:00"), "new")
         old_path = writer.note_path(self.data, original)
         self.curate(old_path)
 
-        current = row(cfp_close="2026-12-15")
-        result = reconcile_rows(self.data, {"developers.events": [current]}, today="2026-12-01T00:00:00")
+        current = cfp(cfp_close="2026-12-15")
+        result = reconcile_cfps(self.data, {"developers.events": [current]}, today="2026-12-01T00:00:00")
         new_path = writer.note_path(self.data, current)
         self.assertEqual(result.produced, {new_path.relative_to(self.data).as_posix()})
         self.assertFalse(result.superseded)
@@ -183,7 +205,7 @@ class ReconcileTest(unittest.TestCase):
     def test_curated_close_survives_reconciliation(self) -> None:
         # A feed can be wrong about a deadline. ``curated_fields: [cfp_close]``
         # keeps the corrected value across a refresh and records the disagreement.
-        original = row()
+        original = cfp()
         self.assertEqual(writer.upsert(self.data, original, today="2026-11-01T00:00:00"), "new")
         path = writer.note_path(self.data, original)
         text = path.read_text(encoding="utf-8").replace(
@@ -192,7 +214,7 @@ class ReconcileTest(unittest.TestCase):
         )
         path.write_text(text, encoding="utf-8")
 
-        result = reconcile_rows(self.data, {"developers.events": [original]}, today="2026-11-21T00:00:00")
+        result = reconcile_cfps(self.data, {"developers.events": [original]}, today="2026-11-21T00:00:00")
 
         self.assertEqual(result.summaries["developers.events"]["updated"], 1)
         self.assertEqual(result.produced, {path.relative_to(self.data).as_posix()})
@@ -203,12 +225,12 @@ class ReconcileTest(unittest.TestCase):
         self.assertTrue(path.is_file())
 
     def test_revision_read_failure_preserves_original_and_writes_no_target(self) -> None:
-        original = row()
+        original = cfp()
         writer.upsert(self.data, original, today="2026-11-01T00:00:00")
         old_path = writer.note_path(self.data, original)
         self.curate(old_path)
         before = old_path.read_bytes()
-        current = row(cfp_close="2026-12-15")
+        current = cfp(cfp_close="2026-12-15")
         new_path = writer.note_path(self.data, current)
         original_read = Path.read_text
 
@@ -231,21 +253,21 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(new_path.exists())
 
     def test_revision_write_failure_recovers_from_single_renamed_note(self) -> None:
-        original = row()
+        original = cfp()
         writer.upsert(self.data, original, today="2026-11-01T00:00:00")
         old_path = writer.note_path(self.data, original)
         self.curate(old_path)
         before = old_path.read_bytes()
-        current = row(cfp_close="2026-12-15")
+        current = cfp(cfp_close="2026-12-15")
         new_path = writer.note_path(self.data, current)
 
         with mock.patch.object(writer, "_write_if_changed", side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError, "disk full"):
-                reconcile_rows(self.data, {"developers.events": [current]})
+                reconcile_cfps(self.data, {"developers.events": [current]})
 
         self.assertFalse(old_path.exists())
         self.assertEqual(new_path.read_bytes(), before)
-        result = reconcile_rows(self.data, {"developers.events": [current]})
+        result = reconcile_cfps(self.data, {"developers.events": [current]})
         fm, body = writer._read_frontmatter(new_path)
         self.assertEqual(writer._as_str(fm["cfp_close"]), "2026-12-15")
         self.assertTrue(fm["shortlist"])
@@ -255,12 +277,12 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(old_path.exists())
 
     def test_partial_write_leaves_renamed_original_intact(self) -> None:
-        original = row()
+        original = cfp()
         writer.upsert(self.data, original, today="2026-11-01T00:00:00")
         old_path = writer.note_path(self.data, original)
         self.curate(old_path)
         before = old_path.read_bytes()
-        current = row(cfp_close="2026-12-15")
+        current = cfp(cfp_close="2026-12-15")
         new_path = writer.note_path(self.data, current)
         real_fdopen = writer.os.fdopen
 
@@ -288,13 +310,13 @@ class ReconcileTest(unittest.TestCase):
             writer.os, "fdopen", side_effect=lambda fd, *args, **kwargs: PartialFailureStream(fd)
         ):
             with self.assertRaisesRegex(OSError, "partial write"):
-                reconcile_rows(self.data, {"developers.events": [current]})
+                reconcile_cfps(self.data, {"developers.events": [current]})
 
         self.assertFalse(old_path.exists())
         self.assertEqual(new_path.read_bytes(), before)
         self.assertFalse(list(new_path.parent.glob(f".{new_path.name}.*.tmp")))
 
-        result = reconcile_rows(self.data, {"developers.events": [current]})
+        result = reconcile_cfps(self.data, {"developers.events": [current]})
         fm, body = writer._read_frontmatter(new_path)
         self.assertTrue(fm["shortlist"])
         self.assertNotIn("replaces", fm)
@@ -302,16 +324,16 @@ class ReconcileTest(unittest.TestCase):
         self.assertIn("Bring the demo.", body)
 
     def test_revision_with_duplicate_merge_records_only_duplicate_lineage(self) -> None:
-        original = row()
+        original = cfp()
         writer.upsert(self.data, original, today="2026-11-01T00:00:00")
         original_path = writer.note_path(self.data, original)
         self.curate(original_path)
-        duplicate = row(name="Example Summit and Conference 2027", source="open-tech-cfps")
+        duplicate = cfp(name="Example Summit and Conference 2027", source="open-tech-cfps")
         writer.upsert(self.data, duplicate, deduplicate=False, allow_source_takeover=True)
         duplicate_path = writer.note_path(self.data, duplicate)
 
-        current = row(cfp_close="2026-12-15")
-        result = reconcile_rows(self.data, {"developers.events": [current]})
+        current = cfp(cfp_close="2026-12-15")
+        result = reconcile_cfps(self.data, {"developers.events": [current]})
         target = writer.note_path(self.data, current)
         duplicate_rel = duplicate_path.relative_to(self.data).as_posix()
 
@@ -326,16 +348,16 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(duplicate_path.exists())
 
     def test_active_lower_priority_source_takes_over_stale_owner(self) -> None:
-        original = row(name="SCaLE 24x")
+        original = cfp(name="SCaLE 24x")
         writer.upsert(self.data, original)
         old_path = writer.note_path(self.data, original)
         self.curate(old_path)
-        current = row(
+        current = cfp(
             name="Southern California Linux Expo - SCaLE 24x",
             source="open-tech-cfps",
         )
 
-        result = reconcile_rows(self.data, {"open-tech-cfps": [current]}, today="2026-11-20")
+        result = reconcile_cfps(self.data, {"open-tech-cfps": [current]}, today="2026-11-20")
         current_path = writer.note_path(self.data, current)
         self.assertIn(current_path.relative_to(self.data).as_posix(), result.produced)
         self.archive(result)
@@ -347,13 +369,13 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(old_path.exists())
 
     def test_paused_higher_priority_source_retains_ownership(self) -> None:
-        original = row()
+        original = cfp()
         writer.upsert(self.data, original)
         old_path = writer.note_path(self.data, original)
         self.curate(old_path)
-        current = row(name="Example Summit and Conference 2027", source="open-tech-cfps")
+        current = cfp(name="Example Summit and Conference 2027", source="open-tech-cfps")
 
-        result = reconcile_rows(
+        result = reconcile_cfps(
             self.data,
             {"open-tech-cfps": [current]},
             skipped_sources={"developers.events"},
@@ -364,15 +386,15 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(writer.note_path(self.data, current).exists())
 
     def test_existing_target_inherits_curation_from_older_duplicate(self) -> None:
-        current = row(name="Example Summit 2027")
+        current = cfp(name="Example Summit 2027")
         writer.upsert(self.data, current)
         current_path = writer.note_path(self.data, current)
-        older = row(name="Example Summit and Conference 2027", source="open-tech-cfps")
+        older = cfp(name="Example Summit and Conference 2027", source="open-tech-cfps")
         writer.upsert(self.data, older, deduplicate=False, allow_source_takeover=True)
         older_path = writer.note_path(self.data, older)
         self.curate(older_path)
 
-        result = reconcile_rows(self.data, {"developers.events": [current]}, today="2026-11-20")
+        result = reconcile_cfps(self.data, {"developers.events": [current]}, today="2026-11-20")
         self.assertIn(older_path.relative_to(self.data).as_posix(), result.superseded)
         self.archive(result)
         fm, body = writer._read_frontmatter(current_path)
@@ -381,14 +403,14 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(older_path.exists())
 
     def test_two_current_revisions_choose_the_later_deadline(self) -> None:
-        earlier = row(cfp_close="2026-12-01")
-        later = row(cfp_close="2026-12-15")
+        earlier = cfp(cfp_close="2026-12-01")
+        later = cfp(cfp_close="2026-12-15")
         for value in (earlier, later):
             writer.upsert(self.data, value, deduplicate=False, allow_source_takeover=True)
         earlier_path = writer.note_path(self.data, earlier)
         later_path = writer.note_path(self.data, later)
 
-        result = reconcile_rows(
+        result = reconcile_cfps(
             self.data, {"developers.events": [earlier, later]}, today="2026-12-01"
         )
         self.assertEqual(
@@ -399,13 +421,13 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(earlier_path.exists())
 
     def test_same_properties_rename_legacy_path_to_canonical_target(self) -> None:
-        current = row()
+        current = cfp()
         writer.upsert(self.data, current, today="2026-11-01T00:00:00")
         canonical = writer.note_path(self.data, current)
         legacy = canonical.with_name("legacy-name.md")
         canonical.rename(legacy)
 
-        result = reconcile_rows(
+        result = reconcile_cfps(
             self.data, {"developers.events": [current]}, today="2026-12-01T00:00:00"
         )
         self.assertTrue(canonical.is_file())
@@ -422,21 +444,21 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse((self.archive_dir / legacy.relative_to(self.data)).exists())
 
     def test_sticky_allowed_event_type_survives_deadline_change(self) -> None:
-        original = row(name="Community Meetup 2027", event_type="conference")
+        original = cfp(name="Community Meetup 2027", event_type="conference")
         writer.upsert(self.data, original)
-        current = row(name="Community Meetup 2027", cfp_close="2026-12-15")
-        result = reconcile_rows(self.data, {"developers.events": [current]})
+        current = cfp(name="Community Meetup 2027", cfp_close="2026-12-15")
+        result = reconcile_cfps(self.data, {"developers.events": [current]})
         path = writer.note_path(self.data, current)
         self.assertTrue(path.is_file())
         fm, _ = writer._read_frontmatter(path)
         self.assertEqual(fm["event_type"], "conference")
 
     def test_later_refresh_preserves_edits_after_revision(self) -> None:
-        original = row()
+        original = cfp()
         writer.upsert(self.data, original, today="2026-11-01T00:00:00")
         self.curate(writer.note_path(self.data, original))
-        current = row(cfp_close="2026-12-15")
-        reconcile_rows(self.data, {"developers.events": [current]}, today="2026-12-01T00:00:00")
+        current = cfp(cfp_close="2026-12-15")
+        reconcile_cfps(self.data, {"developers.events": [current]}, today="2026-12-01T00:00:00")
         canonical = writer.note_path(self.data, current)
         text = canonical.read_text(encoding="utf-8")
         self.assertNotIn("replaces:", text)
@@ -446,7 +468,7 @@ class ReconcileTest(unittest.TestCase):
         text = text.replace('submissions: ["[[My talk]]"]', "submissions: []")
         canonical.write_text(text.replace("Bring the demo.", "Live target edit."), encoding="utf-8")
 
-        second = reconcile_rows(self.data, {"developers.events": [current]}, today="2026-12-02")
+        second = reconcile_cfps(self.data, {"developers.events": [current]}, today="2026-12-02")
         fm, body = writer._read_frontmatter(canonical)
         self.assertEqual(fm["live_edit"], "keep-me")
         self.assertFalse(fm["shortlist"])
@@ -458,19 +480,19 @@ class ReconcileTest(unittest.TestCase):
         self.assertNotIn("Bring the demo.", body)
         self.assertEqual(second.summaries["developers.events"]["new"], 0)
         before = canonical.read_bytes()
-        reconcile_rows(self.data, {"developers.events": [current]}, today="2026-12-03")
+        reconcile_cfps(self.data, {"developers.events": [current]}, today="2026-12-03")
         self.assertEqual(canonical.read_bytes(), before)
 
     def test_standalone_revision_has_no_superseded_manifest_entry(self) -> None:
-        original = row()
+        original = cfp()
         writer.upsert(self.data, original)
         old_path = writer.note_path(self.data, original)
         self.curate(old_path)
-        current = row(cfp_close="2026-12-15")
+        current = cfp(cfp_close="2026-12-15")
         produced_path = self.data.parent / "produced.json"
         superseded_path = self.data.parent / "superseded.json"
 
-        counts = writer.emit_rows(
+        counts = writer.emit_cfps(
             self.data,
             [current],
             manifest=produced_path,
@@ -499,17 +521,17 @@ class ReconcileTest(unittest.TestCase):
         import contextlib
         import io
 
-        preferred = row()
+        preferred = cfp()
         writer.upsert(self.data, preferred)
         preferred_path = writer.note_path(self.data, preferred)
         preferred_path.write_text("---\ninvalid: [yaml\n---\nbody\n", encoding="utf-8")
-        alternative = row(name="Example Summit and Conference 2027", source="open-tech-cfps")
+        alternative = cfp(name="Example Summit and Conference 2027", source="open-tech-cfps")
         writer.upsert(self.data, alternative, deduplicate=False, allow_source_takeover=True)
         alternative_path = writer.note_path(self.data, alternative)
         before = alternative_path.read_bytes()
 
         with contextlib.redirect_stderr(io.StringIO()):
-            result = reconcile_rows(
+            result = reconcile_cfps(
                 self.data,
                 {
                     "developers.events": [preferred],
@@ -524,9 +546,9 @@ class ReconcileTest(unittest.TestCase):
         self.assertTrue(preferred_path.is_file())
 
     def test_resolved_allowed_type_survives_curated_excluded_predecessor(self) -> None:
-        allowed = row(name="Community Meetup 2027", event_type="conference")
+        allowed = cfp(name="Community Meetup 2027", event_type="conference")
         writer.upsert(self.data, allowed)
-        excluded = row(
+        excluded = cfp(
             name="Community Meetup and Conference 2027",
             event_type="conference",
         )
@@ -539,9 +561,9 @@ class ReconcileTest(unittest.TestCase):
             encoding="utf-8",
         )
         self.curate(excluded_path)
-        current = row(name="Community Meetup 2027", cfp_close="2026-12-15")
+        current = cfp(name="Community Meetup 2027", cfp_close="2026-12-15")
 
-        result = reconcile_rows(self.data, {"developers.events": [current]})
+        result = reconcile_cfps(self.data, {"developers.events": [current]})
         target = writer.note_path(self.data, current)
         self.assertTrue(target.is_file())
         self.assertIn(target.relative_to(self.data).as_posix(), result.produced)
@@ -549,12 +571,12 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(fm["event_type"], "conference")
 
     def test_successive_revisions_keep_live_descendant_edits(self) -> None:
-        original = row(cfp_close="2026-12-01")
+        original = cfp(cfp_close="2026-12-01")
         writer.upsert(self.data, original, today="2026-11-01T00:00:00")
         first_path = writer.note_path(self.data, original)
         self.curate(first_path)
-        intermediate = row(cfp_close="2026-12-15")
-        reconcile_rows(
+        intermediate = cfp(cfp_close="2026-12-15")
+        reconcile_cfps(
             self.data, {"developers.events": [intermediate]}, today="2026-12-01"
         )
         second_path = writer.note_path(self.data, intermediate)
@@ -569,8 +591,8 @@ class ReconcileTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        current = row(cfp_close="2026-12-31")
-        result = reconcile_rows(
+        current = cfp(cfp_close="2026-12-31")
+        result = reconcile_cfps(
             self.data, {"developers.events": [current]}, today="2026-12-02"
         )
         target = writer.note_path(self.data, current)
@@ -589,7 +611,7 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(second_path.exists())
 
     def test_revision_preserves_existing_duplicate_lineage_without_adding_old_path(self) -> None:
-        original = row()
+        original = cfp()
         writer.upsert(self.data, original)
         old_path = writer.note_path(self.data, original)
         duplicate_rel = "2026/2026-01-01_merged-duplicate.md"
@@ -600,8 +622,8 @@ class ReconcileTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        current = row(cfp_close="2026-12-15")
-        result = reconcile_rows(self.data, {"developers.events": [current]})
+        current = cfp(cfp_close="2026-12-15")
+        result = reconcile_cfps(self.data, {"developers.events": [current]})
         target = writer.note_path(self.data, current)
         fm, _ = writer._read_frontmatter(target)
 
@@ -611,7 +633,7 @@ class ReconcileTest(unittest.TestCase):
         self.assertTrue(target.is_file())
 
     def test_reversion_uses_live_descendant_and_never_replaces_itself(self) -> None:
-        original = row(name="Community Meetup 2027", event_type="conference")
+        original = cfp(name="Community Meetup 2027", event_type="conference")
         writer.upsert(self.data, original)
         first_path = writer.note_path(self.data, original)
         text = first_path.read_text(encoding="utf-8")
@@ -621,8 +643,8 @@ class ReconcileTest(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        intermediate = row(name="Community Meetup 2027", cfp_close="2026-12-15")
-        reconcile_rows(self.data, {"developers.events": [intermediate]})
+        intermediate = cfp(name="Community Meetup 2027", cfp_close="2026-12-15")
+        reconcile_cfps(self.data, {"developers.events": [intermediate]})
         second_path = writer.note_path(self.data, intermediate)
         second_path.write_text(
             second_path.read_text(encoding="utf-8")
@@ -632,14 +654,14 @@ class ReconcileTest(unittest.TestCase):
         )
 
         # Revert to the original filename, then move forward to a third path.
-        reconcile_rows(self.data, {"developers.events": [original]})
+        reconcile_cfps(self.data, {"developers.events": [original]})
         reverted_fm, _ = writer._read_frontmatter(first_path)
         self.assertNotIn(
             first_path.relative_to(self.data).as_posix(),
             reverted_fm.get("replaces", []),
         )
-        final = row(name="Community Meetup 2027", cfp_close="2026-12-31")
-        reconcile_rows(self.data, {"developers.events": [final]})
+        final = cfp(name="Community Meetup 2027", cfp_close="2026-12-31")
+        reconcile_cfps(self.data, {"developers.events": [final]})
         final_path = writer.note_path(self.data, final)
         fm, body = writer._read_frontmatter(final_path)
         self.assertEqual(fm["event_type"], "conference")
@@ -651,18 +673,18 @@ class ReconcileTest(unittest.TestCase):
         self.assertFalse(second_path.exists())
 
     def test_fallback_does_not_supersede_paused_url_less_manual_note(self) -> None:
-        manual = row(cfp_url="", source="manual")
+        manual = cfp(cfp_url="", source="manual")
         writer.upsert(self.data, manual)
         manual_path = writer.note_path(self.data, manual)
         self.curate(manual_path)
         before = manual_path.read_bytes()
-        alternative = row(
+        alternative = cfp(
             name="Example Summit and Conference 2027", source="open-tech-cfps"
         )
 
-        result = reconcile_rows(
+        result = reconcile_cfps(
             self.data,
-            {"developers.events": [row()], "open-tech-cfps": [alternative]},
+            {"developers.events": [cfp()], "open-tech-cfps": [alternative]},
             skipped_sources={"manual"},
         )
         self.assertNotIn(
@@ -673,31 +695,31 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(manual_path.read_bytes(), before)
 
     def test_second_reconciliation_is_unchanged(self) -> None:
-        current = row()
-        first = reconcile_rows(self.data, {"developers.events": [current]}, today="2026-11-01T00:00:00")
+        current = cfp()
+        first = reconcile_cfps(self.data, {"developers.events": [current]}, today="2026-11-01T00:00:00")
         path = writer.note_path(self.data, current)
         mtime = path.stat().st_mtime_ns
         self.archive(first)
 
-        second = reconcile_rows(self.data, {"developers.events": [current]}, today="2026-11-02")
+        second = reconcile_cfps(self.data, {"developers.events": [current]}, today="2026-11-02")
         self.assertEqual(second.summaries["developers.events"]["unchanged"], 1)
         self.assertEqual(path.stat().st_mtime_ns, mtime)
         self.assertFalse(second.superseded)
 
     def test_one_curated_duplicate_loser_converges(self) -> None:
-        old = row(name="Example Summit 2027")
+        old = cfp(name="Example Summit 2027")
         writer.upsert(self.data, old)
         old_path = writer.note_path(self.data, old)
         self.curate(old_path)
 
         # A differently named note already exists from a less descriptive feed.
-        other = row(name="Example Summit and Conference 2027", source="open-tech-cfps")
+        other = cfp(name="Example Summit and Conference 2027", source="open-tech-cfps")
         writer.upsert(
             self.data, other, deduplicate=False, allow_source_takeover=True
         )
         other_path = writer.note_path(self.data, other)
 
-        result = reconcile_rows(self.data, {"developers.events": [old]}, today="2026-11-20")
+        result = reconcile_cfps(self.data, {"developers.events": [old]}, today="2026-11-20")
         self.archive(result)
         self.assertTrue(old_path.is_file())
         self.assertFalse(other_path.exists())
@@ -707,7 +729,7 @@ class ReconcileTest(unittest.TestCase):
         # A curated note at the old path plus a plain note already at the current
         # row's path: the curated value must move to the live target instead of
         # being replaced by the target's source value.
-        loser = row(name="Example Summit and Conference 2027")
+        loser = cfp(name="Example Summit and Conference 2027")
         writer.upsert(self.data, loser)
         loser_path = writer.note_path(self.data, loser)
         text = loser_path.read_text(encoding="utf-8")
@@ -717,11 +739,11 @@ class ReconcileTest(unittest.TestCase):
         )
         loser_path.write_text(text, encoding="utf-8")
 
-        current = row(location="Barcelona, Spain")
+        current = cfp(location="Barcelona, Spain")
         writer.upsert(self.data, current, deduplicate=False)
         target = writer.note_path(self.data, current)
 
-        result = reconcile_rows(self.data, {"developers.events": [row()]}, today="2026-11-20")
+        result = reconcile_cfps(self.data, {"developers.events": [cfp()]}, today="2026-11-20")
 
         fm, _ = writer._read_frontmatter(target)
         self.assertEqual(fm["location"], "New York, USA")

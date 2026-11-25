@@ -7,9 +7,10 @@ import datetime as _dt
 import re
 import sys
 import urllib.error
+from dataclasses import replace
 from pathlib import Path
 
-from cfp import CFP, CFPFilters, cfps_from_rows
+from cfp import CFP, CFPFilters, apply_common_filters, parse_date
 from http_cache import fetch_json
 from source_api import SourceContext
 from source_filters import confs_tech_topics, ignored_topics
@@ -61,29 +62,18 @@ def _fetch_json(
     )
 
 
-def _parse_date(s) -> _dt.date | None:
-    if not s:
-        return None
-    for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%SZ"):
-        try:
-            return _dt.datetime.strptime(str(s)[:19], fmt).date()
-        except ValueError:
-            continue
-    return None
-
-
 _DISCOVERED: set[str] = set()
 
 
-def collect_rows(
+def _collect_cfps(
     cutoff: _dt.date,
     today: _dt.date,
     cache_path: Path | None = None,
     offline: bool = False,
     *,
     apply_filters: bool = True,
-) -> list[dict]:
-    rows = []
+) -> list[CFP]:
+    cfps: list[CFP] = []
     seen = {}
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import cfp_writer as _writer
@@ -140,7 +130,7 @@ def collect_rows(
                 ) from exc
             _validate_topic_events(data, year, item["name"])
             for ev in data:
-                cfp_end = _parse_date(ev.get("cfpEndDate"))
+                cfp_end = parse_date(ev.get("cfpEndDate"))
                 if cfp_end is None or (apply_filters and cfp_end < cutoff):
                     continue
                 name = ev.get("name") or ""
@@ -148,40 +138,43 @@ def collect_rows(
                     continue
                 if any(t in name.lower() for t in ignored):
                     continue
-                start = _parse_date(ev.get("startDate"))
-                event_date = start.isoformat() if start else "TBA"
+                start = parse_date(ev.get("startDate"))
                 online = ev.get("online") is True
                 country = "Online" if online else (ev.get("country") or "")
                 loc_parts = [ev.get("city"), ev.get("country")]
                 loc = "Online" if online else (", ".join(p for p in loc_parts if p) or "—")
                 key = (
                     re.sub(r"[^a-z0-9]", "", name.lower()),
-                    cfp_end.isoformat(),
-                    event_date,
+                    cfp_end,
+                    start,
                     loc.casefold(),
                     _writer._url_key(ev.get("cfpUrl")),
                 )
-                topic_values = [] if topic == "general" else [topic]
+                topic_values = () if topic == "general" else (topic,)
                 if key in seen:
-                    previous = rows[seen[key]]
-                    previous["topics"] = list(
-                        dict.fromkeys(previous.get("topics", []) + topic_values)
+                    previous = cfps[seen[key]]
+                    cfps[seen[key]] = replace(
+                        previous,
+                        topics=tuple(dict.fromkeys(previous.topics + topic_values)),
                     )
                     continue
-                seen[key] = len(rows)
-                rows.append(
-                    {
-                        "name": name,
-                        "location": loc,
-                        "cfp_close": cfp_end.isoformat(),
-                        "event_date": event_date,
-                        "country": country,
-                        "topics": topic_values,
-                        "event_url": ev.get("url") or "",
-                        "cfp_url": ev.get("cfpUrl") or "",
-                    }
+                seen[key] = len(cfps)
+                event_url = str(ev.get("url") or "").strip()
+                cfp_url = str(ev.get("cfpUrl") or "").strip()
+                cfps.append(
+                    CFP(
+                        name=name.strip(),
+                        source="confs.tech",
+                        cfp_url=cfp_url or None,
+                        event_url=event_url or None,
+                        event_date=start,
+                        cfp_close=cfp_end,
+                        location=loc,
+                        country=country or None,
+                        topics=topic_values,
+                    )
                 )
-    return rows
+    return cfps
 
 
 class ConfsTechSource:
@@ -193,14 +186,14 @@ class ConfsTechSource:
     def get_cfps(self, filters: CFPFilters) -> list[CFP]:
         cutoff = filters.close_on_or_after or _dt.date.min
         today = filters.as_of
-        rows = collect_rows(
+        cfps = _collect_cfps(
             cutoff,
             today,
             self.context.cache,
             offline=self.context.offline,
             apply_filters=filters.apply_source_filters,
         )
-        return cfps_from_rows(rows, source=self.name, filters=filters)
+        return apply_common_filters(cfps, filters)
 
 
 DISCOVERED_TOPICS_PATH = Path(__file__).resolve().with_name("discovered-topics.txt")
@@ -239,26 +232,27 @@ def main() -> int:
     today = _dt.date.fromisoformat(args.today)
     cutoff = today - _dt.timedelta(days=30 * max(1, args.months_back))
 
-    rows = [
-        {**row, "source": "confs.tech"}
-        for row in collect_rows(cutoff, today, Path(args.cache), offline=args.offline)
-    ]
+    context = SourceContext(
+        cache=Path(args.cache), input_dir=Path("input"), offline=args.offline
+    )
+    filters = CFPFilters.current(today, cutoff, ignored_topics())
+    cfps = ConfsTechSource(context).get_cfps(filters)
     if args.write_discovered_topics:
         write_discovered_topics(_DISCOVERED)
 
     data_dir = Path(args.out).resolve()
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from cfp_writer import emit_rows, summary_line
+    from cfp_writer import emit_cfps, summary_line
 
-    counts = emit_rows(
+    counts = emit_cfps(
         data_dir,
-        rows,
+        cfps,
         manifest=Path(args.manifest) if args.manifest else None,
         superseded_manifest=Path(args.superseded_manifest) if args.superseded_manifest else None,
         today=args.today,
     )
 
-    print(summary_line("confs.tech", len(rows), counts["new"], counts["updated"],
+    print(summary_line("confs.tech", len(cfps), counts["new"], counts["updated"],
                        counts["unchanged"] + counts["skipped"]))
     return 0
 

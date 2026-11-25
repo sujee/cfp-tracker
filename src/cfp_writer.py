@@ -22,6 +22,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
+from cfp import CFP
+
 try:
     import config as _cfg
 except ImportError as exc:  # Optional when using the writer outside the repo.
@@ -979,12 +981,37 @@ def _source_props_match(fm: dict, row: dict) -> bool:
     return True
 
 
-def note_path(data_dir: Path, row: dict) -> Path:
-    """Path for *row*'s note under *data_dir* (no directories created).
+def _note_dict(cfp: CFP) -> dict:
+    """Build the writer's internal note dictionary from one typed CFP."""
+    if not isinstance(cfp, CFP):
+        raise TypeError("cfp must be a CFP")
+    row = dict(cfp.metadata)
+    row.update(
+        {
+            "name": cfp.name,
+            "event_date": cfp.event_date_value,
+            "location": cfp.location or "",
+            "country": cfp.country or "",
+            "cfp_close": cfp.cfp_close_value,
+            "topics": list(cfp.topics),
+            "benefits": list(cfp.benefits),
+            "languages": list(cfp.languages),
+            "event_url": cfp.event_url or "",
+            "cfp_url": cfp.cfp_url or "",
+            "source": cfp.source,
+            "event_type": cfp.event_type or "",
+        }
+    )
+    return row
 
-    ``_legacy_event_year`` is an internal hint for manual rows whose old
+
+def note_path(data_dir: Path, cfp: CFP) -> Path:
+    """Path for *cfp*'s note under *data_dir* (no directories created).
+
+    ``_legacy_event_year`` metadata is an internal hint for manual CFPs whose old
     free-text event date produced a year-based path before schema normalization.
     """
+    row = _note_dict(cfp)
     slug = slugify(
         row.get("name", ""),
         row.get("cfp_close", ""),
@@ -1003,7 +1030,7 @@ def note_path(data_dir: Path, row: dict) -> Path:
 
 def upsert(
     data_dir: Path,
-    row: dict,
+    cfp: CFP,
     today=None,
     *,
     previous_path: Path | None = None,
@@ -1044,6 +1071,8 @@ def upsert(
     must not record *this* row's path as produced, or the losing note could never
     be archived (see the ``--manifest`` handling in each ``process-*.py``).
     """
+    row = _note_dict(cfp)
+
     # Validate configurable name rules before touching note paths. Ignored names
     # and malformed settings therefore cannot create or rewrite a note.
     _event_type_patterns()
@@ -1061,7 +1090,7 @@ def upsert(
         "cfp_url": strip_utm(row.get("cfp_url")),
         "event_url": strip_utm(row.get("event_url")),
     }
-    path = target_path or note_path(data_dir, row)
+    path = target_path or note_path(data_dir, cfp)
     previous_path = Path(previous_path) if previous_path is not None else path
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1251,42 +1280,44 @@ def upsert(
     return status
 
 
-def upsert_counted(data_dir: Path, row: dict, counts: dict, produced: list, today=None) -> str:
+def upsert_counted(data_dir: Path, cfp: CFP, counts: dict, produced: list, today=None) -> str:
     """Run :func:`upsert` and fold the result into a parser's counters.
 
     Increments ``counts[status]`` and, unless the status is ``"skipped"``,
-    records the row's note path in *produced* — the ``--manifest`` list that
-    ``archive-orphans.py`` treats as "still produced". A skipped row yields to
+    records the CFP's note path in *produced* — the ``--manifest`` list that
+    ``archive-orphans.py`` treats as "still produced". A skipped CFP yields to
     another note, so it must **not** claim its own path, or the note it yields to
     would keep the loser alive as an un-archivable duplicate.
     """
-    status = upsert(data_dir, row, today=today)
+    status = upsert(data_dir, cfp, today=today)
     counts[status] = counts.get(status, 0) + 1
     if status != "skipped":
-        produced.append(note_path(data_dir, row))
+        produced.append(note_path(data_dir, cfp))
     return status
 
 
-def emit_rows(
+def emit_cfps(
     data_dir: Path,
-    rows,
+    cfps,
     *,
     manifest: Path | None = None,
     superseded_manifest: Path | None = None,
     today=None,
 ) -> dict[str, int]:
-    """Write normalized rows and return counters shared by standalone adapters."""
+    """Write typed CFPs and return counters shared by standalone adapters."""
     data_dir.mkdir(parents=True, exist_ok=True)
-    rows_by_source = {}
-    for row in rows:
-        rows_by_source.setdefault(_as_str(row.get("source")), []).append(row)
-    from reconcile import reconcile_rows
+    cfps_by_source = {}
+    for cfp in cfps:
+        if not isinstance(cfp, CFP):
+            raise TypeError("cfps must contain only CFP objects")
+        cfps_by_source.setdefault(cfp.source, []).append(cfp)
+    from reconcile import reconcile_cfps
 
-    result = reconcile_rows(
+    result = reconcile_cfps(
         data_dir,
-        rows_by_source,
+        cfps_by_source,
         today=today,
-        skipped_sources=set(SOURCE_PRIORITY) - set(rows_by_source),
+        skipped_sources=set(SOURCE_PRIORITY) - set(cfps_by_source),
     )
     counts = {"found": 0, "new": 0, "updated": 0, "unchanged": 0, "skipped": 0}
     for source_counts in result.summaries.values():

@@ -7,7 +7,7 @@ import re
 import sys
 from pathlib import Path
 
-from cfp import CFP, CFPFilters, cfps_from_rows
+from cfp import CFP, CFPFilters, apply_common_filters
 from http_cache import fetch_text
 from listing_source import run_main, with_domain_topics
 from source_api import SourceContext
@@ -74,47 +74,47 @@ def _event_name(summary: str) -> str:
     return _SUBMISSION.sub("", summary).strip()
 
 
-def to_row(event: dict, close: str) -> dict:
+def to_cfp(event: dict, close: datetime.date) -> CFP:
     url = str(event.get("URL") or "").strip()
-    return {
-        "name": _event_name(str(event.get("SUMMARY") or "")),
-        "event_date": "TBA",
-        "location": "—",
-        "country": "",
-        "cfp_close": close,
-        "topics": with_domain_topics(["robotics"]),
-        "event_url": url,
-        "cfp_url": url,
-    }
+    return CFP(
+        name=_event_name(str(event.get("SUMMARY") or "")),
+        source=SOURCE,
+        location="—",
+        cfp_close=close,
+        topics=tuple(with_domain_topics(["robotics"])),
+        event_url=url,
+        cfp_url=url,
+    )
 
 
-def collect_rows(
+def _collect_cfps(
     cutoff, today, cache_path=None, offline=False, *, apply_filters: bool = True
-) -> list[dict]:
+) -> list[CFP]:
     ignored = ignored_topics(apply_filters)
-    rows = []
+    cfps: list[CFP] = []
     seen = set()
     for event in parse_events(_fetch(cache_path, offline)):
         if "deadlines" not in str(event.get("CATEGORIES") or "").casefold():
             continue
-        if not _SUBMISSION.search(str(event.get("SUMMARY") or "")):
+        summary = str(event.get("SUMMARY") or "")
+        if not _SUBMISSION.search(summary) or not _event_name(summary):
             continue
         try:
-            close = datetime.datetime.strptime(event.get("DTSTART", ""), "%Y%m%d").date().isoformat()
+            close = datetime.datetime.strptime(event.get("DTSTART", ""), "%Y%m%d").date()
         except ValueError:
             continue
-        if apply_filters and close < cutoff.isoformat():
+        if apply_filters and close < cutoff:
             continue
-        row = to_row(event, close)
-        if not row["name"] or not row["cfp_url"] or any(term in row["name"].lower() for term in ignored):
+        cfp = to_cfp(event, close)
+        if not cfp.cfp_url or any(term in cfp.name.lower() for term in ignored):
             continue
-        key = (row["name"].casefold(), close, row["cfp_url"])
+        key = (cfp.name.casefold(), close, cfp.cfp_url)
         if key in seen:
             continue
         seen.add(key)
-        rows.append(row)
-    rows.sort(key=lambda row: (row["cfp_close"], row["name"].casefold()))
-    return rows
+        cfps.append(cfp)
+    cfps.sort(key=lambda cfp: (cfp.cfp_close or datetime.date.min, cfp.name.casefold()))
+    return cfps
 
 
 class IeeeRasSource:
@@ -124,18 +124,18 @@ class IeeeRasSource:
         self.context = context
 
     def get_cfps(self, filters: CFPFilters) -> list[CFP]:
-        rows = collect_rows(
+        cfps = _collect_cfps(
             filters.close_on_or_after or datetime.date.min,
             filters.as_of,
             self.context.cache,
             self.context.offline,
             apply_filters=filters.apply_source_filters,
         )
-        return cfps_from_rows(rows, source=self.name, filters=filters)
+        return apply_common_filters(cfps, filters)
 
 
 def main() -> int:
-    return run_main(SOURCE, collect_rows)
+    return run_main(IeeeRasSource)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 - **Code snapshot inspected:** 2026-11-09 (`26eefb8`)
 - **Current procedures:** [`INSTRUCTIONS.md`](../INSTRUCTIONS.md)
 - **Current data contracts:** [`AGENTS.md`](../AGENTS.md)
+- **Current source architecture:** [`source-api-design.md`](source-api-design.md)
 **Primary implementation:** `src/`  
 **Primary outputs:** `data/**/*.md`, `archived/**/*.md`, and the Obsidian views in `obsidian/dashboard/cfps.base` / `obsidian/dashboard/cfps-dashboard.md`
 

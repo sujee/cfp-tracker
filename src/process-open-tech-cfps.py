@@ -17,7 +17,7 @@ import re
 import sys
 from pathlib import Path
 
-from cfp import CFP, CFPFilters, cfps_from_rows
+from cfp import CFP, CFPFilters, apply_common_filters
 from http_cache import fetch_json
 from source_api import SourceContext
 from source_filters import ignored_topics
@@ -85,11 +85,11 @@ def _parse_date(value) -> _dt.date | None:
         return None
 
 
-def benefits_of(event: dict) -> list[str]:
+def benefits_of(event: dict) -> tuple[str, ...]:
     """Map only explicit speaker expense coverage to the note's benefits."""
     perks = event.get("perks")
     if not isinstance(perks, dict):
-        return []
+        return ()
     covered = {
         key
         for key, value in perks.items()
@@ -101,7 +101,7 @@ def benefits_of(event: dict) -> list[str]:
     if "accommodation" in covered:
         benefits.append("hotel")
     # ``fee: free for speakers`` is admission, not an honorarium.
-    return benefits
+    return tuple(benefits)
 
 
 def fetch_records(cache_path: Path | None = None, offline: bool = False) -> list[dict]:
@@ -118,19 +118,19 @@ def fetch_records(cache_path: Path | None = None, offline: bool = False) -> list
     return records
 
 
-def collect_rows(
+def _collect_cfps(
     cutoff: _dt.date,
     cache_path: Path | None = None,
     offline: bool = False,
     *,
     apply_filters: bool = True,
-) -> list[dict]:
+) -> list[CFP]:
     """Return current and recently closed CFPs with an actionable CFP URL."""
     ignored = ignored_topics(apply_filters)
     cutoff_utc = _dt.datetime.combine(cutoff, _dt.time.min, tzinfo=_dt.timezone.utc)
-    rows = []
+    cfps: list[CFP] = []
     seen: set[str] = set()
-    seen_conferences: set[tuple[str, str]] = set()
+    seen_conferences: set[tuple[str, _dt.date]] = set()
 
     # The newest record wins a duplicate conference. This matters when a
     # Sessionize page is renamed or superseded but keeps the same name/deadline.
@@ -169,10 +169,7 @@ def collect_rows(
             continue
         # Notes are keyed by normalized name + UTC close date. Distinct source
         # IDs sharing that key would rewrite one another in a single run.
-        conference_key = (
-            re.sub(r"[^a-z0-9]", "", name.lower()),
-            close.date().isoformat(),
-        )
+        conference_key = (re.sub(r"[^a-z0-9]", "", name.lower()), close.date())
         if conference_key in seen_conferences:
             continue
         seen.update(identities)
@@ -182,22 +179,29 @@ def collect_rows(
         online = event.get("online") is True
         country = "Online" if online else country_name_from_alpha2(event.get("country"))
         location = _text(event.get("location")) or ("Online" if online else country) or "—"
-        rows.append(
-            {
-                "name": name,
-                "event_date": start.isoformat() if start else "TBA",
-                "location": location,
-                "country": country,
-                "cfp_close": close.date().isoformat(),
-                "topics": topics,
-                "event_url": _text(event.get("website")),
-                "cfp_url": cfp_url,
-                "benefits": benefits_of(event),
-            }
+        cfps.append(
+            CFP(
+                name=name,
+                source=SOURCE,
+                event_date=start,
+                location=location,
+                country=country or None,
+                cfp_close=close.date(),
+                topics=tuple(topics),
+                event_url=_text(event.get("website")) or None,
+                cfp_url=cfp_url,
+                benefits=benefits_of(event),
+            )
         )
 
-    rows.sort(key=lambda row: (row["cfp_close"], row["name"].lower(), row["cfp_url"]))
-    return rows
+    cfps.sort(
+        key=lambda cfp: (
+            cfp.cfp_close or _dt.date.min,
+            cfp.name.lower(),
+            cfp.cfp_url or "",
+        )
+    )
+    return cfps
 
 
 class OpenTechCfpsSource:
@@ -208,13 +212,13 @@ class OpenTechCfpsSource:
 
     def get_cfps(self, filters: CFPFilters) -> list[CFP]:
         cutoff = filters.close_on_or_after or _dt.date.min
-        rows = collect_rows(
+        cfps = _collect_cfps(
             cutoff,
             self.context.cache,
             offline=self.context.offline,
             apply_filters=filters.apply_source_filters,
         )
-        return cfps_from_rows(rows, source=self.name, filters=filters)
+        return apply_common_filters(cfps, filters)
 
 
 def main() -> int:
@@ -236,17 +240,18 @@ def main() -> int:
 
     today = _dt.date.fromisoformat(args.today)
     cutoff = today - _dt.timedelta(days=30 * max(1, args.months_back))
-    rows = [
-        {**row, "source": SOURCE}
-        for row in collect_rows(cutoff, Path(args.cache), offline=args.offline)
-    ]
+    context = SourceContext(
+        cache=Path(args.cache), input_dir=Path("input"), offline=args.offline
+    )
+    filters = CFPFilters.current(today, cutoff, ignored_topics())
+    cfps = OpenTechCfpsSource(context).get_cfps(filters)
 
     data_dir = Path(args.out).resolve()
-    from cfp_writer import emit_rows, summary_line
+    from cfp_writer import emit_cfps, summary_line
 
-    counts = emit_rows(
+    counts = emit_cfps(
         data_dir,
-        rows,
+        cfps,
         manifest=Path(args.manifest) if args.manifest else None,
         superseded_manifest=Path(args.superseded_manifest) if args.superseded_manifest else None,
         today=args.today,
@@ -255,7 +260,7 @@ def main() -> int:
     print(
         summary_line(
             SOURCE,
-            len(rows),
+            len(cfps),
             counts["new"],
             counts["updated"],
             counts["unchanged"] + counts["skipped"],

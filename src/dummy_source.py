@@ -6,78 +6,59 @@ from __future__ import annotations
 
 import datetime
 
-from cfp import CFP, CFPFilters, cfps_from_rows
+from cfp import CFP, CFPFilters, apply_common_filters
 from source_api import SourceContext
 
 
-def collect_rows(
-    cutoff: datetime.date,
-    *,
-    apply_filters: bool = True,
-) -> list[dict]:
-    """Return fresh static rows with the usual native cutoff behavior."""
-    rows = [
-        {
-            "name": "Dummy Python Conf 2027",
-            "event_date": "2027-06-01",
-            "location": "Paris",
-            "country": "France",
-            "cfp_close": "2027-03-01",
-            "topics": ["python", "ai"],
-            "languages": [],
-            "benefits": [],
-            "event_url": "https://dummy.example/python",
-            "cfp_url": "https://dummy.example/python/cfp",
-            "event_type": "conference",
-        },
-        {
-            "name": "Dummy Rust Summit 2020",
-            "event_date": "2020-08-01",
-            "location": "Online",
-            "country": "Online",
-            "cfp_close": "2020-01-01",
-            "topics": ["rust"],
-            "event_url": "https://dummy.example/rust",
-            "cfp_url": "https://dummy.example/rust/cfp",
-            "event_type": "summit",
-        },
-        {
-            "name": "Dummy Closed Workshop 2027",
-            "event_date": "2027-09-01",
-            "location": "Berlin",
-            "country": "Germany",
-            "cfp_close": "2027-04-01",
-            "topics": ["ai"],
-            "event_url": "https://dummy.example/closed",
-            "cfp_url": "https://dummy.example/closed/cfp",
-            "event_type": "workshop",
-            "closed": True,
-        },
-        {
-            "name": "Dummy Unscheduled Meetup",
-            "event_date": "TBA",
-            "location": "",
-            "country": "",
-            "cfp_close": "Unstated",
-            "topics": [],
-            "event_url": "https://dummy.example/unscheduled",
-            "cfp_url": "",
-            "event_type": "meetup",
-        },
-    ]
-    if not apply_filters:
-        return rows
-
-    selected = []
-    for row in rows:
-        try:
-            close = datetime.date.fromisoformat(row["cfp_close"][:10])
-        except ValueError:
-            close = None
-        if close is not None and close < cutoff:
-            continue
-        selected.append(row)
-    return selected
+_DUMMY_CFPS = (
+    CFP(
+        name="Dummy Python Conf 2027",
+        source="dummy",
+        event_date=datetime.date(2027, 6, 1),
+        cfp_close=datetime.date(2027, 3, 1),
+        location="Paris",
+        country="France",
+        topics=("python", "ai"),
+        languages=(),
+        benefits=(),
+        event_url="https://dummy.example/python",
+        cfp_url="https://dummy.example/python/cfp",
+        event_type="conference",
+    ),
+    CFP(
+        name="Dummy Rust Summit 2020",
+        source="dummy",
+        event_date=datetime.date(2020, 8, 1),
+        cfp_close=datetime.date(2020, 1, 1),
+        location="Online",
+        country="Online",
+        topics=("rust",),
+        event_url="https://dummy.example/rust",
+        cfp_url="https://dummy.example/rust/cfp",
+        event_type="summit",
+    ),
+    CFP(
+        name="Dummy Closed Workshop 2027",
+        source="dummy",
+        event_date=datetime.date(2027, 9, 1),
+        cfp_close=datetime.date(2027, 4, 1),
+        location="Berlin",
+        country="Germany",
+        topics=("ai",),
+        event_url="https://dummy.example/closed",
+        cfp_url="https://dummy.example/closed/cfp",
+        event_type="workshop",
+        metadata={"closed": True},
+    ),
+    CFP(
+        name="Dummy Unscheduled Meetup",
+        source="dummy",
+        event_date_text="TBA",
+        cfp_close_text="Unstated",
+        event_url="https://dummy.example/unscheduled",
+        event_type="meetup",
+    ),
+)
 
 
 class DummySource:
@@ -89,8 +70,12 @@ class DummySource:
         self.context = context
 
     def get_cfps(self, filters: CFPFilters) -> list[CFP]:
-        rows = collect_rows(
-            filters.close_on_or_after or datetime.date.min,
-            apply_filters=filters.apply_source_filters,
-        )
-        return cfps_from_rows(rows, source=self.name, filters=filters)
+        cfps = list(_DUMMY_CFPS)
+        if filters.apply_source_filters:
+            cutoff = filters.close_on_or_after or datetime.date.min
+            cfps = [
+                cfp
+                for cfp in cfps
+                if cfp.cfp_close is None or cfp.cfp_close >= cutoff
+            ]
+        return apply_common_filters(cfps, filters)

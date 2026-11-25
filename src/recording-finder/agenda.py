@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from cfp import CFP
+
 EVENT_LINE = re.compile(r"^\*\s+(\d{1,2})(?:\s*[-–]\s*\d{1,2})?\s*:\s*\[([^]]+)]\((https?://[^)]+)\)(.*)$")
 RECORDING = re.compile(
     r"(?:^|,)recording:(?:\[[^]]*]\((https?://[^)]+)\)|(https?://[^,\s]+))"
@@ -172,14 +174,14 @@ def parse_agenda(paths: list[Path]) -> list[AgendaEvent]:
     return events
 
 
-def event_id_for_row(row: dict, agenda_events: list[AgendaEvent]) -> str:
-    """Resolve a source row to an agenda event, or construct its metadata ID."""
-    name = str(row.get("name") or "Unnamed conference").strip()
-    start = str(row.get("event_date") or "TBA")
+def event_id_for_cfp(cfp: CFP, agenda_events: list[AgendaEvent]) -> str:
+    """Resolve a typed CFP to an agenda event, or construct its metadata ID."""
+    name = cfp.name.strip()
+    start = cfp.event_date_value
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", start):
         raise ValueError(f"conference has no usable start date: {name} ({start})")
     exact_name = name_key(name)
-    source_url = url_key(row.get("event_url"))
+    source_url = url_key(cfp.event_url)
     same_date = [event for event in agenda_events if event.start_date == start]
     exact = [event for event in same_date if name_key(event.name) == exact_name]
     if len(exact) == 1:

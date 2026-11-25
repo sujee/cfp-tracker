@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import cfp_writer
-from cfp import CFP, CFPFilters, cfps_from_rows
+from cfp import CFP, CFPFilters, apply_common_filters, parse_date
 from cfp_writer import parse_start_date
 import watchlist
 from source_api import SourceContext
@@ -245,38 +245,49 @@ def _normalize_event_date(raw: str) -> str:
 # ``cfp_writer.note_path`` uses it to keep year-derived legacy manual paths.
 
 
-def _normalize_row(row: dict) -> dict:
-    """Convert a table or watchlist result to the common writer row shape."""
+def _normalize_cfp(row: dict) -> CFP:
+    """Convert one raw table or watchlist record to a typed manual CFP."""
     raw_event_date = str(row.get("event_date") or "").strip()
-    event_date = _normalize_event_date(raw_event_date)
-    normalized = {
-        "name": row.get("name", ""),
-        "event_date": event_date,
-        "location": row.get("location") or "—",
-        "country": "",
-        "cfp_close": row.get("cfp_close") or "—",
-        "topics": [t.strip() for t in (row.get("topics") or "").split(",") if t.strip()],
-        "event_url": row.get("event_url", ""),
-        "cfp_url": row.get("cfp_url", ""),
-        "source": "manual",
-    }
-    legacy_year = re.search(r"20\d{2}", raw_event_date) if event_date == "TBA" else None
+    event_date_text = _normalize_event_date(raw_event_date)
+    cfp_close_text = str(row.get("cfp_close") or "—")
+    metadata = {}
+    legacy_year = (
+        re.search(r"20\d{2}", raw_event_date)
+        if event_date_text == "TBA"
+        else None
+    )
     if legacy_year:
-        normalized["_legacy_event_year"] = legacy_year.group(0)
+        metadata["_legacy_event_year"] = legacy_year.group(0)
     if row.get("closed"):
-        normalized["closed"] = True
-    return normalized
+        metadata["closed"] = True
+    return CFP(
+        name=str(row.get("name") or "").strip(),
+        source="manual",
+        cfp_url=str(row.get("cfp_url") or "").strip() or None,
+        event_url=str(row.get("event_url") or "").strip() or None,
+        event_date=parse_date(event_date_text),
+        cfp_close=parse_date(cfp_close_text),
+        event_date_text=event_date_text,
+        cfp_close_text=cfp_close_text,
+        location=str(row.get("location") or "—").strip() or None,
+        topics=tuple(
+            topic.strip()
+            for topic in (row.get("topics") or "").split(",")
+            if topic.strip()
+        ),
+        metadata=metadata,
+    )
 
 
-def collect_rows(
+def _collect_cfps(
     input_dir: Path,
     cache: Path | None = None,
     today=None,
     offline: bool = False,
     *,
     apply_filters: bool = True,
-) -> list[dict]:
-    """Collect fully normalized manual rows without writing any CFP notes.
+) -> list[CFP]:
+    """Collect normalized manual CFPs without writing any notes.
 
     Configuration, source-read, and fatal watchlist-fetch failures raise an
     exception. No note writer runs, so a failed collection cannot produce a
@@ -346,7 +357,7 @@ def collect_rows(
     if checked:
         print(f"watchlist: {watch_found} CFP link(s) found, {len(checked) - watch_found} unresolved")
 
-    return [_normalize_row(row) for row in rows]
+    return [_normalize_cfp(row) for row in rows]
 
 
 class ManualInputSource:
@@ -356,14 +367,14 @@ class ManualInputSource:
         self.context = context
 
     def get_cfps(self, filters: CFPFilters) -> list[CFP]:
-        rows = collect_rows(
+        cfps = _collect_cfps(
             self.context.input_dir,
             cache=self.context.cache,
             today=filters.as_of,
             offline=self.context.offline,
             apply_filters=filters.apply_source_filters,
         )
-        return cfps_from_rows(rows, source=self.name, filters=filters)
+        return apply_common_filters(cfps, filters)
 
 
 def main() -> int:
@@ -398,24 +409,27 @@ def main() -> int:
     data_dir = (base / args.out).resolve()
     cache = (base / args.cache).resolve() if args.cache else None
 
+    today = datetime.date.fromisoformat(args.today) if args.today else datetime.date.today()
+    context = SourceContext(cache=cache, input_dir=input_dir, offline=args.offline)
+    filters = CFPFilters.current(today, datetime.date.min, ignored_topics())
     try:
-        rows = collect_rows(input_dir, cache=cache, today=args.today, offline=args.offline)
+        cfps = ManualInputSource(context).get_cfps(filters)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"manual input: {exc}", file=sys.stderr)
         return 1
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from cfp_writer import emit_rows, summary_line
+    from cfp_writer import emit_cfps, summary_line
 
-    counts = emit_rows(
+    counts = emit_cfps(
         data_dir,
-        rows,
+        cfps,
         manifest=Path(args.manifest) if args.manifest else None,
         superseded_manifest=Path(args.superseded_manifest) if args.superseded_manifest else None,
         today=args.today,
     )
 
-    print(summary_line("manual input", len(rows), counts["new"], counts["updated"],
+    print(summary_line("manual input", len(cfps), counts["new"], counts["updated"],
                        counts["unchanged"] + counts["skipped"]))
     return 0
 

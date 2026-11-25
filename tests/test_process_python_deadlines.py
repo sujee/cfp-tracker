@@ -47,17 +47,17 @@ TODAY = datetime.date(2026, 11, 2)
 
 class TestParseDate(unittest.TestCase):
     def test_accepts_the_shapes_in_the_source(self) -> None:
-        self.assertEqual(ppd._parse_date("2026-12-11 17:00:00"), datetime.date(2026, 12, 11))
-        self.assertEqual(ppd._parse_date("2027-04-16"), datetime.date(2027, 4, 16))
-        self.assertEqual(ppd._parse_date(datetime.date(2027, 4, 16)), datetime.date(2027, 4, 16))
+        self.assertEqual(ppd.parse_date("2026-12-11 17:00:00"), datetime.date(2026, 12, 11))
+        self.assertEqual(ppd.parse_date("2027-04-16"), datetime.date(2027, 4, 16))
+        self.assertEqual(ppd.parse_date(datetime.date(2027, 4, 16)), datetime.date(2027, 4, 16))
 
     def test_rejects_empty_and_garbage(self) -> None:
-        self.assertIsNone(ppd._parse_date(""))
-        self.assertIsNone(ppd._parse_date(None))
-        self.assertIsNone(ppd._parse_date("next spring"))
+        self.assertIsNone(ppd.parse_date(""))
+        self.assertIsNone(ppd.parse_date(None))
+        self.assertIsNone(ppd.parse_date("next spring"))
 
 
-class TestCollectRows(unittest.TestCase):
+class TestCollectCfps(unittest.TestCase):
     def setUp(self) -> None:
         def fake_fetch(url, cache_path=None, cache_key=None, offline=False):
             return SAMPLE
@@ -69,31 +69,34 @@ class TestCollectRows(unittest.TestCase):
         ppd._fetch_text = self._orig
 
     def test_keeps_only_entries_with_a_future_cfp_and_a_link(self) -> None:
-        rows = ppd.collect_rows(CUTOFF, TODAY, None)
-        by_name = {r["name"]: r for r in rows}
+        cfps = ppd._collect_cfps(CUTOFF, TODAY, None)
+        by_name = {cfp.name: cfp for cfp in cfps}
         # PyCon Côte d'Ivoire has a cfp but no cfp_link -> skipped.
         self.assertNotIn("PyCon Côte d’Ivoire", by_name)
 
-    def test_shared_pretalx_url_stays_two_rows(self) -> None:
-        rows = ppd.collect_rows(CUTOFF, TODAY, None)
-        names = [r["name"] for r in rows]
+    def test_shared_pretalx_url_stays_two_cfps(self) -> None:
+        cfps = ppd._collect_cfps(CUTOFF, TODAY, None)
+        names = [cfp.name for cfp in cfps]
         self.assertIn("PyTexas", names)
         self.assertIn("Python Community Leadership Summit", names)
 
-    def test_row_shape(self) -> None:
-        rows = ppd.collect_rows(CUTOFF, TODAY, None)
-        pytexas = next(r for r in rows if r["name"] == "PyTexas")
-        self.assertEqual(pytexas["cfp_close"], "2026-12-11")
-        self.assertEqual(pytexas["event_date"], "2027-04-16")
-        self.assertEqual(pytexas["location"], "Austin, USA")
-        self.assertEqual(pytexas["cfp_url"], "https://pretalx.com/pytexas-2027/cfp")
-        self.assertEqual(pytexas["event_url"], "https://www.pytexas.org/2027/")
-        self.assertEqual(pytexas["topics"], ["py"])
+    def test_cfp_fields(self) -> None:
+        cfps = ppd._collect_cfps(CUTOFF, TODAY, None)
+        pytexas = next(cfp for cfp in cfps if cfp.name == "PyTexas")
+        self.assertIsInstance(pytexas, CFP)
+        self.assertEqual(pytexas.source, "python-deadlines")
+        self.assertEqual(pytexas.cfp_close, datetime.date(2026, 12, 11))
+        self.assertEqual(pytexas.event_date, datetime.date(2027, 4, 16))
+        self.assertEqual(pytexas.location, "Austin, USA")
+        self.assertIsNone(pytexas.country)
+        self.assertEqual(pytexas.cfp_url, "https://pretalx.com/pytexas-2027/cfp")
+        self.assertEqual(pytexas.event_url, "https://www.pytexas.org/2027/")
+        self.assertEqual(pytexas.topics, ("py",))
 
     def test_dedupe_by_name_and_close_date(self) -> None:
         # Fixture has no exact duplicate; ensure count is stable.
-        rows = ppd.collect_rows(CUTOFF, TODAY, None)
-        keys = [(r["name"], r["cfp_close"]) for r in rows]
+        cfps = ppd._collect_cfps(CUTOFF, TODAY, None)
+        keys = [(cfp.name, cfp.cfp_close) for cfp in cfps]
         self.assertEqual(len(keys), len(set(keys)))
 
     def test_broad_mode_keeps_historical_cfps(self) -> None:
@@ -108,44 +111,42 @@ class TestCollectRows(unittest.TestCase):
   sub: PY
 """
         with mock.patch.object(ppd, "_fetch_text", return_value=historical):
-            filtered = ppd.collect_rows(CUTOFF, TODAY, None)
-            broad = ppd.collect_rows(CUTOFF, TODAY, None, apply_filters=False)
+            filtered = ppd._collect_cfps(CUTOFF, TODAY, None)
+            broad = ppd._collect_cfps(CUTOFF, TODAY, None, apply_filters=False)
 
-        self.assertNotIn("Historic Python Conf", {row["name"] for row in filtered})
-        row = next(row for row in broad if row["name"] == "Historic Python Conf")
-        self.assertEqual(row["cfp_close"], "2020-01-01")
+        self.assertNotIn("Historic Python Conf", {cfp.name for cfp in filtered})
+        cfp = next(cfp for cfp in broad if cfp.name == "Historic Python Conf")
+        self.assertEqual(cfp.cfp_close, datetime.date(2020, 1, 1))
 
     def test_collection_can_bypass_configured_topic_filters(self) -> None:
         with mock.patch.object(config, "IGNORE_TOPICS", ["pytexas"]):
-            filtered = ppd.collect_rows(CUTOFF, TODAY, None)
-            unfiltered = ppd.collect_rows(
+            filtered = ppd._collect_cfps(CUTOFF, TODAY, None)
+            unfiltered = ppd._collect_cfps(
                 CUTOFF, TODAY, None, apply_filters=False
             )
 
-        self.assertNotIn("PyTexas", {row["name"] for row in filtered})
-        self.assertIn("PyTexas", {row["name"] for row in unfiltered})
+        self.assertNotIn("PyTexas", {cfp.name for cfp in filtered})
+        self.assertIn("PyTexas", {cfp.name for cfp in unfiltered})
         self.assertEqual(len(unfiltered), len(filtered) + 1)
 
 
 class TestPythonDeadlinesSource(unittest.TestCase):
-    def test_get_cfps_adapts_rows_and_forwards_context_and_filters(self) -> None:
-        row = {
-            "name": "PyTexas",
-            "event_date": "2027-04-16",
-            "location": "Austin, USA",
-            "country": "",
-            "cfp_close": "2026-12-11",
-            "topics": ["py"],
-            "event_url": "https://www.pytexas.org/2027/",
-            "cfp_url": "https://pretalx.com/pytexas-2027/cfp",
-            "source": "python-deadlines",
-        }
-        excluded = {
-            **row,
-            "name": "Excluded Python Conf",
-            "topics": ["excluded"],
-            "cfp_url": "https://pretalx.com/excluded-python-conf/cfp",
-        }
+    def test_get_cfps_filters_typed_results_and_forwards_context(self) -> None:
+        item = CFP(
+            name="PyTexas",
+            source="python-deadlines",
+            event_date=datetime.date(2027, 4, 16),
+            cfp_close=datetime.date(2026, 12, 11),
+            location="Austin, USA",
+            topics=("py",),
+            event_url="https://www.pytexas.org/2027/",
+            cfp_url="https://pretalx.com/pytexas-2027/cfp",
+        )
+        excluded = CFP(
+            name="Excluded Python Conf",
+            source="python-deadlines",
+            topics=("excluded",),
+        )
         context = SourceContext(
             cache=Path("cache/python-deadlines"),
             input_dir=Path("input"),
@@ -160,7 +161,7 @@ class TestPythonDeadlinesSource(unittest.TestCase):
         source = ppd.PythonDeadlinesSource(context)
 
         with mock.patch.object(
-            ppd, "collect_rows", return_value=[row, excluded]
+            ppd, "_collect_cfps", return_value=[item, excluded]
         ) as collect:
             cfps = source.get_cfps(filters)
 
@@ -172,18 +173,8 @@ class TestPythonDeadlinesSource(unittest.TestCase):
             offline=True,
             apply_filters=True,
         )
-        self.assertEqual(len(cfps), 1)
+        self.assertEqual(cfps, [item])
         self.assertIsInstance(cfps[0], CFP)
-        cfp = cfps[0]
-        self.assertEqual(cfp.name, row["name"])
-        self.assertEqual(cfp.source, "python-deadlines")
-        self.assertEqual(cfp.event_date, datetime.date(2027, 4, 16))
-        self.assertEqual(cfp.cfp_close, datetime.date(2026, 12, 11))
-        self.assertEqual(cfp.location, row["location"])
-        self.assertIsNone(cfp.country)
-        self.assertEqual(cfp.topics, ("py",))
-        self.assertEqual(cfp.event_url, row["event_url"])
-        self.assertEqual(cfp.cfp_url, row["cfp_url"])
 
 
 if __name__ == "__main__":

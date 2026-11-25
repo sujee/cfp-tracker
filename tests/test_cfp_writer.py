@@ -27,22 +27,25 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import cfp_writer as cw  # noqa: E402
 import config  # noqa: E402
+from cfp import CFP  # noqa: E402
 
 
-def sample_row(**overrides) -> dict:
-    row = {
+def sample_cfp(**overrides) -> CFP:
+    values = {
         "name": "Power Platform Days Barcelona 2026",
-        "event_date": "2026-12-19",
+        "event_date": datetime.date(2026, 12, 19),
         "location": "Online",
         "country": "Online",
-        "cfp_close": "2026-11-30",
-        "topics": ["microsoft", "cloud", "automation"],
+        "cfp_close": datetime.date(2026, 11, 30),
+        "topics": ("microsoft", "cloud", "automation"),
         "event_url": "https://powerplatform.com",
         "cfp_url": "https://sessionize.com/power-platform-days-barcelona-2026/",
         "source": "developers.events",
     }
-    row.update(overrides)
-    return row
+    values.update(overrides)
+    for field in ("topics", "languages", "benefits"):
+        values[field] = tuple(values.get(field, ()))
+    return CFP(**values)
 
 
 class WriterTestCase(unittest.TestCase):
@@ -50,7 +53,7 @@ class WriterTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.data = Path(self._tmp.name)
         cw.reset_cfp_url_index()  # each test is a fresh data dir
-        self.row = sample_row()
+        self.row = sample_cfp()
         self.path = (
             self.data / "2026" / "2026-11-30_power-platform-days-barcelona-2026.md"
         )
@@ -73,6 +76,86 @@ class WriterTestCase(unittest.TestCase):
         """Parsed frontmatter (typed values, straight from the YAML reader)."""
         fm, _ = cw._read_frontmatter(self.path)
         return fm
+
+
+class TestTypedCfpApi(WriterTestCase):
+    def test_source_facing_apis_reject_legacy_row_dicts(self) -> None:
+        legacy = {"name": "Legacy Conference", "source": "manual"}
+        calls = (
+            lambda: cw.note_path(self.data, legacy),
+            lambda: cw.upsert(self.data, legacy),
+            lambda: cw.upsert_counted(self.data, legacy, {}, []),
+            lambda: cw.emit_cfps(self.data, [legacy]),
+        )
+        for call in calls:
+            with self.subTest(call=call):
+                with self.assertRaises(TypeError):
+                    call()
+
+    def test_note_dict_uses_typed_values_and_metadata(self) -> None:
+        cfp = sample_cfp(
+            name="Unscheduled Conference",
+            event_date=None,
+            event_date_text="TBA",
+            cfp_close=None,
+            cfp_close_text="Unstated",
+            metadata={"_legacy_event_year": "2027", "closed": True},
+        )
+
+        row = cw._note_dict(cfp)
+
+        self.assertEqual(row["event_date"], "TBA")
+        self.assertEqual(row["cfp_close"], "Unstated")
+        self.assertEqual(row["topics"], list(cfp.topics))
+        self.assertEqual(row["_legacy_event_year"], "2027")
+        self.assertIs(row["closed"], True)
+        self.assertEqual(
+            cw.note_path(self.data, cfp),
+            self.data / "2027" / "2027_unscheduled-conference.md",
+        )
+
+    def test_emit_cfps_groups_typed_objects_by_source(self) -> None:
+        other = sample_cfp(
+            name="Another Conference",
+            source="confs.tech",
+            cfp_url="https://example.com/another-cfp",
+        )
+        result = mock.Mock(
+            summaries={
+                "developers.events": {
+                    "found": 1,
+                    "new": 1,
+                    "updated": 0,
+                    "unchanged": 0,
+                    "skipped": 0,
+                },
+                "confs.tech": {
+                    "found": 1,
+                    "new": 0,
+                    "updated": 1,
+                    "unchanged": 0,
+                    "skipped": 0,
+                },
+            },
+            produced=set(),
+            superseded=set(),
+        )
+        with mock.patch("reconcile.reconcile_cfps", return_value=result) as reconcile:
+            counts = cw.emit_cfps(self.data, [self.row, other], today="2026-11-06")
+
+        args, kwargs = reconcile.call_args
+        self.assertEqual(args[0], self.data)
+        self.assertEqual(
+            args[1],
+            {"developers.events": [self.row], "confs.tech": [other]},
+        )
+        self.assertIs(args[1]["developers.events"][0], self.row)
+        self.assertIs(args[1]["confs.tech"][0], other)
+        self.assertEqual(kwargs["today"], "2026-11-06")
+        self.assertEqual(
+            counts,
+            {"found": 2, "new": 1, "updated": 1, "unchanged": 0, "skipped": 0},
+        )
 
 
 class TestNewAndUnchanged(WriterTestCase):
@@ -115,7 +198,7 @@ class TestNewAndUnchanged(WriterTestCase):
 
     def test_source_property_change_is_updated(self) -> None:
         self.write_initial()
-        status = cw.upsert(self.data, sample_row(location="Barcelona, Spain"))
+        status = cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))
         self.assertEqual(status, "updated")
         self.assertEqual(self.frontmatter()["location"], "Barcelona, Spain")
 
@@ -129,7 +212,7 @@ class TestPlaceholderLocation(WriterTestCase):
         self.edit("location: Online", "location: New York, USA")
 
         self.assertEqual(
-            cw.upsert(self.data, sample_row(location="—"), today="2026-11-09"), "updated"
+            cw.upsert(self.data, sample_cfp(location="—"), today="2026-11-09"), "updated"
         )
         fm = self.frontmatter()
         self.assertEqual(fm["location"], "New York, USA")
@@ -144,7 +227,7 @@ class TestPlaceholderLocation(WriterTestCase):
         # The same blank source on the next run keeps the conflict without
         # rewriting the note or duplicating the section.
         before = self.path.read_bytes()
-        self.assertEqual(cw.upsert(self.data, sample_row(location="—"), today="2026-11-10"), "unchanged")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(location="—"), today="2026-11-10"), "unchanged")
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.path.read_text(encoding="utf-8").count("## Conflict"), 1)
 
@@ -153,7 +236,7 @@ class TestPlaceholderLocation(WriterTestCase):
         self.edit("location: Online", "location: New York, USA")
 
         self.assertEqual(
-            cw.upsert(self.data, sample_row(location=""), today="2026-11-09"), "updated"
+            cw.upsert(self.data, sample_cfp(location=""), today="2026-11-09"), "updated"
         )
         self.assertEqual(self.frontmatter()["location"], "New York, USA")
         self.assertIs(self.frontmatter()["conflict"], True)
@@ -161,11 +244,11 @@ class TestPlaceholderLocation(WriterTestCase):
     def test_source_catching_up_clears_the_conflict(self) -> None:
         self.write_initial()
         self.edit("location: Online", "location: New York, USA")
-        cw.upsert(self.data, sample_row(location="—"), today="2026-11-09")
+        cw.upsert(self.data, sample_cfp(location="—"), today="2026-11-09")
         self.assertIs(self.frontmatter()["conflict"], True)
 
         self.assertEqual(
-            cw.upsert(self.data, sample_row(location="New York, USA"), today="2026-11-10"),
+            cw.upsert(self.data, sample_cfp(location="New York, USA"), today="2026-11-10"),
             "updated",
         )
         fm = self.frontmatter()
@@ -175,7 +258,7 @@ class TestPlaceholderLocation(WriterTestCase):
         self.assertNotIn("## Conflict", self.path.read_text(encoding="utf-8"))
 
     def test_placeholder_location_still_writes_a_new_note(self) -> None:
-        status = cw.upsert(self.data, sample_row(location="—"))
+        status = cw.upsert(self.data, sample_cfp(location="—"))
         self.assertEqual(status, "new")
         self.assertEqual(self.frontmatter()["location"], "—")
 
@@ -184,7 +267,7 @@ class TestPlaceholderLocation(WriterTestCase):
         self.edit("location: Online", "location: New York, USA")
 
         self.assertEqual(
-            cw.upsert(self.data, sample_row(location="Barcelona, Spain")), "updated"
+            cw.upsert(self.data, sample_cfp(location="Barcelona, Spain")), "updated"
         )
         self.assertEqual(self.frontmatter()["location"], "Barcelona, Spain")
 
@@ -208,7 +291,7 @@ class TestCuratedConflicts(WriterTestCase):
         )
 
         self.assertEqual(
-            cw.upsert(self.data, sample_row(location="Barcelona, Spain"), today="2026-11-09"),
+            cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"), today="2026-11-09"),
             "updated",
         )
         fm = self.frontmatter()
@@ -227,12 +310,12 @@ class TestCuratedConflicts(WriterTestCase):
             "location: Online",
             "curated_fields: [location]\nlocation: New York, USA",
         )
-        cw.upsert(self.data, sample_row(location="Barcelona, Spain"), today="2026-11-09")
+        cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"), today="2026-11-09")
         self.assertIs(self.frontmatter()["conflict"], True)
 
         self.edit("curated_fields: [location]\n", "")
         self.assertEqual(
-            cw.upsert(self.data, sample_row(location="Barcelona, Spain"), today="2026-11-10"),
+            cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"), today="2026-11-10"),
             "updated",
         )
         fm = self.frontmatter()
@@ -243,11 +326,11 @@ class TestCuratedConflicts(WriterTestCase):
     def test_conflict_section_is_writer_owned(self) -> None:
         self.write_initial()
         self.edit("location: Online", "curated_fields: [location]\nlocation: New York, USA")
-        cw.upsert(self.data, sample_row(location="Barcelona, Spain"), today="2026-11-09")
+        cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"), today="2026-11-09")
         self.edit("source says `Barcelona, Spain`", "source says `somewhere else`")
 
         self.assertEqual(
-            cw.upsert(self.data, sample_row(location="Barcelona, Spain"), today="2026-11-10"),
+            cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"), today="2026-11-10"),
             "updated",
         )
         self.assertIn(
@@ -264,7 +347,7 @@ class TestCuratedConflicts(WriterTestCase):
 
         status = cw.upsert(
             self.data,
-            sample_row(country="Spain", event_url="https://changed.example"),
+            sample_cfp(country="Spain", event_url="https://changed.example"),
             today="2026-11-09",
         )
 
@@ -283,7 +366,7 @@ class TestCuratedConflicts(WriterTestCase):
     def test_normalize_preserves_curated_and_the_conflict_section(self) -> None:
         self.write_initial()
         self.edit("location: Online", "curated_fields: [location]\nlocation: New York, USA")
-        cw.upsert(self.data, sample_row(location="Barcelona, Spain"), today="2026-11-09")
+        cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"), today="2026-11-09")
         before = self.path.read_bytes()
 
         self.assertTrue(cw.normalize_file(self.path, today="2026-11-10"))
@@ -297,7 +380,7 @@ class TestCuratedConflicts(WriterTestCase):
 
     def test_new_source_topics_are_merged_with_existing_topics(self) -> None:
         self.write_initial()
-        status = cw.upsert(self.data, sample_row(topics=["microsoft", "cloud", "ai"]))
+        status = cw.upsert(self.data, sample_cfp(topics=["microsoft", "cloud", "ai"]))
         self.assertEqual(status, "updated")
         self.assertEqual(
             self.frontmatter()["topics"],
@@ -387,7 +470,7 @@ class TestMergeCuration(WriterTestCase):
 
     def duplicate(self, location="Online", curated=(), event_url=None) -> Path:
         """Write a second note for the same CFP and return its path."""
-        row = sample_row(name="Power Platform Days Barcelona 2026 Duplicate")
+        row = sample_cfp(name="Power Platform Days Barcelona 2026 Duplicate")
         self.assertEqual(
             cw.upsert(self.data, row, today="2026-11-06", deduplicate=False), "new"
         )
@@ -479,7 +562,7 @@ class TestEventNameMigration(WriterTestCase):
         self.write_initial()
 
         fm = self.frontmatter()
-        self.assertEqual(fm["event_name"], self.row["name"])
+        self.assertEqual(fm["event_name"], self.row.name)
         self.assertNotIn("name", fm)
         self.assertIn(
             "\nevent_name: Power Platform Days Barcelona 2026\n",
@@ -496,7 +579,7 @@ class TestEventNameMigration(WriterTestCase):
         self.assertTrue(cw.normalize_file(self.path, today="2026-11-09"))
 
         fm = self.frontmatter()
-        self.assertEqual(fm["event_name"], self.row["name"])
+        self.assertEqual(fm["event_name"], self.row.name)
         self.assertNotIn("name", fm)
         self.assertEqual(fm["created"], datetime.datetime(2026, 11, 6, 0, 0))
         self.assertEqual(fm["updated"], datetime.datetime(2026, 11, 6, 0, 0))
@@ -514,7 +597,7 @@ class TestEventNameMigration(WriterTestCase):
         self.assertEqual(cw.upsert(self.data, self.row, today="2026-11-09"), "updated")
 
         fm = self.frontmatter()
-        self.assertEqual(fm["event_name"], self.row["name"])
+        self.assertEqual(fm["event_name"], self.row.name)
         self.assertNotIn("name", fm)
         self.assertEqual(fm["updated"], datetime.datetime(2026, 11, 6, 0, 0))
         before = self.path.read_bytes()
@@ -604,13 +687,13 @@ class TestEventType(WriterTestCase):
         edited = self.path.read_bytes()
 
         # Even a conflicting incoming value is ignored when the note has one.
-        status = cw.upsert(self.data, sample_row(event_type="webinar"))
+        status = cw.upsert(self.data, sample_cfp(event_type="webinar"))
         self.assertEqual(status, "unchanged")
         self.assertEqual(self.path.read_bytes(), edited)
 
         status = cw.upsert(
             self.data,
-            sample_row(location="Barcelona, Spain", event_type="webinar"),
+            sample_cfp(location="Barcelona, Spain", event_type="webinar"),
         )
         self.assertEqual(status, "updated")
         self.assertEqual(self.frontmatter()["event_type"], "summit")
@@ -649,7 +732,7 @@ class TestMeetupExclusion(WriterTestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.row = sample_row(name="vLLM Toronto Meetup")
+        self.row = sample_cfp(name="vLLM Toronto Meetup")
         self.path = cw.note_path(self.data, self.row)
 
     def test_new_meetup_is_skipped_and_not_produced(self) -> None:
@@ -664,7 +747,7 @@ class TestMeetupExclusion(WriterTestCase):
         self.assertFalse(self.path.exists())
 
     def test_user_group_name_is_skipped_when_meetups_are_excluded(self) -> None:
-        row = sample_row(
+        row = sample_cfp(
             name="PowerShell UserGroup Innsalzach",
         )
 
@@ -678,7 +761,7 @@ class TestMeetupExclusion(WriterTestCase):
         self.assertEqual(self.frontmatter()["event_type"], "meetup")
 
     def test_config_can_exclude_other_types(self) -> None:
-        summit = sample_row(name="Example Summit")
+        summit = sample_cfp(name="Example Summit")
         with mock.patch.object(config, "EVENT_TYPES", ["conference"]):
             self.assertEqual(cw.upsert(self.data, summit), "skipped")
         self.assertFalse(cw.note_path(self.data, summit).exists())
@@ -693,7 +776,7 @@ class TestMeetupExclusion(WriterTestCase):
 
     def test_explicit_conference_override_survives_a_meetup_name(self) -> None:
         self.assertEqual(
-            cw.upsert(self.data, sample_row(name=self.row["name"], event_type="conference")),
+            cw.upsert(self.data, sample_cfp(name=self.row.name, event_type="conference")),
             "new",
         )
         self.assertEqual(cw.upsert(self.data, self.row), "unchanged")
@@ -701,7 +784,7 @@ class TestMeetupExclusion(WriterTestCase):
 
     def test_existing_meetup_is_skipped_without_rewriting(self) -> None:
         self.assertEqual(
-            cw.upsert(self.data, sample_row(name=self.row["name"], event_type="conference")),
+            cw.upsert(self.data, sample_cfp(name=self.row.name, event_type="conference")),
             "new",
         )
         self.edit("event_type: conference", "event_type: meetup")
@@ -714,8 +797,8 @@ class TestMeetupExclusion(WriterTestCase):
         self.assertEqual(
             cw.upsert(
                 self.data,
-                sample_row(
-                    name=self.row["name"],
+                sample_cfp(
+                    name=self.row.name,
                     event_type="conference",
                     source="developers.events",
                 ),
@@ -725,7 +808,7 @@ class TestMeetupExclusion(WriterTestCase):
         self.edit("event_type: conference", "event_type: meetup")
         cw.reset_cfp_url_index()
 
-        replacement = sample_row(name="vLLM Toronto", source="open-tech-cfps")
+        replacement = sample_cfp(name="vLLM Toronto", source="open-tech-cfps")
 
         self.assertEqual(cw.upsert(self.data, replacement), "new")
         replacement_path = cw.note_path(self.data, replacement)
@@ -744,7 +827,7 @@ class TestIgnoredNames(WriterTestCase):
         with mock.patch.object(config, "IGNORE_NAMES", [".NET"]):
             for name in names:
                 with self.subTest(name=name):
-                    row = sample_row(name=name)
+                    row = sample_cfp(name=name)
                     self.assertTrue(cw.event_name_is_ignored(name))
                     self.assertEqual(cw.upsert(self.data, row), "skipped")
                     self.assertFalse(cw.note_path(self.data, row).exists())
@@ -756,7 +839,7 @@ class TestIgnoredNames(WriterTestCase):
     def test_ignored_name_is_not_recorded_as_produced(self) -> None:
         counts = {"new": 0, "updated": 0, "unchanged": 0, "skipped": 0}
         produced = []
-        row = sample_row(name="Azure .NET Developer Days")
+        row = sample_cfp(name="Azure .NET Developer Days")
         with mock.patch.object(config, "IGNORE_NAMES", [".NET"]):
             status = cw.upsert_counted(self.data, row, counts, produced)
 
@@ -798,7 +881,7 @@ class TestTopicsPreserved(WriterTestCase):
         self.write_initial()
         before = self.path.read_bytes()
 
-        status = cw.upsert(self.data, sample_row(topics=["microsoft"]))
+        status = cw.upsert(self.data, sample_cfp(topics=["microsoft"]))
 
         self.assertEqual(status, "unchanged")
         self.assertEqual(self.path.read_bytes(), before)
@@ -812,7 +895,7 @@ class TestTopicsPreserved(WriterTestCase):
 
         status = cw.upsert(
             self.data,
-            sample_row(topics=["automation", "cloud", "microsoft"]),
+            sample_cfp(topics=["automation", "cloud", "microsoft"]),
         )
 
         self.assertEqual(status, "unchanged")
@@ -830,7 +913,7 @@ class TestTopicsPreserved(WriterTestCase):
 
         status = cw.upsert(
             self.data,
-            sample_row(
+            sample_cfp(
                 location="Barcelona, Spain",
                 topics=["microsoft", "cloud", "ai"],
             ),
@@ -843,7 +926,7 @@ class TestTopicsPreserved(WriterTestCase):
 
     def test_new_topic_update_is_a_noop_on_the_next_refresh(self) -> None:
         self.assertEqual(cw.upsert(self.data, self.row, today="2026-11-06"), "new")
-        incoming = sample_row(
+        incoming = sample_cfp(
             topics=["microsoft", "cloud", "automation", "ai"]
         )
         self.assertEqual(cw.upsert(self.data, incoming, today="2026-11-09"), "updated")
@@ -861,7 +944,7 @@ class TestTopicsPreserved(WriterTestCase):
 
         status = cw.upsert(
             self.data,
-            sample_row(
+            sample_cfp(
                 topics=["microsoft", "cloud", "automation", "ai", "ai"]
             ),
         )
@@ -878,7 +961,7 @@ class TestTopicsPreserved(WriterTestCase):
 
         status = cw.upsert(
             self.data,
-            sample_row(topics=["Microsoft", "CLOUD", "Automation"]),
+            sample_cfp(topics=["Microsoft", "CLOUD", "Automation"]),
         )
 
         self.assertEqual(status, "unchanged")
@@ -892,7 +975,7 @@ class TestTopicsPreserved(WriterTestCase):
 
         status = cw.upsert(
             self.data,
-            sample_row(topics=["Microsoft", "ai", "AI"]),
+            sample_cfp(topics=["Microsoft", "ai", "AI"]),
         )
 
         self.assertEqual(status, "updated")
@@ -939,7 +1022,7 @@ class TestCreatedUpdated(WriterTestCase):
     def test_source_change_bumps_updated_but_preserves_created(self) -> None:
         cw.upsert(self.data, self.row, today="2026-11-06")
         self.assertEqual(
-            cw.upsert(self.data, sample_row(location="Barcelona, Spain"), today="2026-11-09"),
+            cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"), today="2026-11-09"),
             "updated",
         )
         fm = self.frontmatter()
@@ -1090,7 +1173,7 @@ class TestUserContentPreserved(WriterTestCase):
         )
         self.edit("source: developers.events", extras)
 
-        status = cw.upsert(self.data, sample_row(location="Barcelona, Spain"))
+        status = cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))
 
         self.assertEqual(status, "updated")
         text = self.path.read_text(encoding="utf-8")
@@ -1105,7 +1188,7 @@ class TestUserContentPreserved(WriterTestCase):
         self.edit("submissions: []", 'submissions: ["[[my-talk]]"]')
         self.edit("_Add notes here._", "Hello notes.")
 
-        cw.upsert(self.data, sample_row(location="Barcelona, Spain"))
+        cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))
 
         fm = self.frontmatter()
         self.assertTrue(fm["shortlist"])
@@ -1118,12 +1201,12 @@ class TestUserContentPreserved(WriterTestCase):
         self.write_initial()
         self.edit("dismissed: false", "dismissed: true")
 
-        status = cw.upsert(self.data, sample_row(location="Barcelona, Spain"))
+        status = cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))
 
         self.assertEqual(status, "updated")
         self.assertTrue(self.frontmatter()["dismissed"])
         self.assertIn("dismissed: true", self.path.read_text(encoding="utf-8"))
-        self.assertEqual(cw.upsert(self.data, sample_row(location="Barcelona, Spain")), "unchanged")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(location="Barcelona, Spain")), "unchanged")
 
     def test_normalize_backfills_dismissed_and_preserves_true(self) -> None:
         self.write_initial()
@@ -1182,7 +1265,7 @@ class TestUserTags(WriterTestCase):
         self.write_initial()
         self.edit("submissions: []", "submissions: []\ntags: [ai, agents]")
 
-        status = cw.upsert(self.data, sample_row(location="Barcelona, Spain"))
+        status = cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))
 
         self.assertEqual(status, "updated")
         text = self.path.read_text(encoding="utf-8")
@@ -1193,7 +1276,7 @@ class TestUserTags(WriterTestCase):
         self.write_initial()
         self.edit("submissions: []", "submissions: []\ntags:\n  - conference/ai\n  - speaking")
 
-        cw.upsert(self.data, sample_row(location="Barcelona, Spain"))  # forces a rewrite
+        cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))  # forces a rewrite
 
         text = self.path.read_text(encoding="utf-8")
         self.assertIn("tags:\n  - conference/ai\n  - speaking", text)
@@ -1206,7 +1289,7 @@ class TestUserTags(WriterTestCase):
         self.edit("shortlist: false", "shortlist: true\ntags: [shortlist]")
         self.edit("_Add notes here._", "Worth submitting.")
 
-        cw.upsert(self.data, sample_row(location="Barcelona, Spain"))
+        cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))
 
         fm = self.frontmatter()
         self.assertTrue(fm["shortlist"])
@@ -1228,10 +1311,10 @@ class TestSourcePrecedence(WriterTestCase):
     """Shared slugs: a lower-priority source must not overwrite a higher one."""
 
     def test_lower_priority_source_does_not_overwrite(self) -> None:
-        dev = sample_row(source="developers.events", location="London (UK)", country="UK")
+        dev = sample_cfp(source="developers.events", location="London (UK)", country="UK")
         self.assertEqual(cw.upsert(self.data, dev), "new")
 
-        confs = sample_row(source="confs.tech", location="London, U.K.", country="")
+        confs = sample_cfp(source="confs.tech", location="London, U.K.", country="")
         self.assertEqual(cw.upsert(self.data, confs), "skipped")  # skipped, not overwritten
 
         fm = self.frontmatter()
@@ -1240,38 +1323,38 @@ class TestSourcePrecedence(WriterTestCase):
         self.assertEqual(fm["country"], "UK")
 
     def test_higher_priority_source_takes_over(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(source="confs.tech")), "new")
-        self.assertEqual(cw.upsert(self.data, sample_row(source="developers.events")), "updated")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="confs.tech")), "new")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="developers.events")), "updated")
         self.assertEqual(self.frontmatter()["source"], "developers.events")
 
     def test_manual_beats_developers_events(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(source="developers.events")), "new")
-        self.assertEqual(cw.upsert(self.data, sample_row(source="manual")), "updated")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="developers.events")), "new")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="manual")), "updated")
         self.assertEqual(self.frontmatter()["source"], "manual")
 
     def test_unknown_source_ranks_lowest(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(source="developers.events")), "new")
-        self.assertEqual(cw.upsert(self.data, sample_row(source="mystery.feed")), "skipped")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="developers.events")), "new")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="mystery.feed")), "skipped")
         self.assertEqual(self.frontmatter()["source"], "developers.events")
 
     def test_cfp_ninja_beats_confs_tech(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(source="confs.tech")), "new")
-        self.assertEqual(cw.upsert(self.data, sample_row(source="cfp.ninja")), "updated")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="confs.tech")), "new")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="cfp.ninja")), "updated")
         self.assertEqual(self.frontmatter()["source"], "cfp.ninja")
 
     def test_developers_events_beats_cfp_ninja(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(source="cfp.ninja")), "new")
-        self.assertEqual(cw.upsert(self.data, sample_row(source="developers.events")), "updated")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="cfp.ninja")), "new")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="developers.events")), "updated")
         self.assertEqual(self.frontmatter()["source"], "developers.events")
 
     def test_open_tech_cfps_fills_gaps_below_adato(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(source="adato-tracker")), "new")
-        self.assertEqual(cw.upsert(self.data, sample_row(source="open-tech-cfps")), "skipped")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="adato-tracker")), "new")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="open-tech-cfps")), "skipped")
         self.assertEqual(self.frontmatter()["source"], "adato-tracker")
 
     def test_same_source_still_compares_properties(self) -> None:
         self.write_initial()  # source: developers.events
-        self.assertEqual(cw.upsert(self.data, sample_row(location="Barcelona, Spain")), "updated")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(location="Barcelona, Spain")), "updated")
 
 
 class TestCrossSourceDuplicateByCfpUrl(WriterTestCase):
@@ -1283,16 +1366,16 @@ class TestCrossSourceDuplicateByCfpUrl(WriterTestCase):
     the other source skips.
     """
 
-    def paths(self, *rows: dict) -> list[Path]:
-        return [cw.note_path(self.data, r) for r in rows]
+    def paths(self, *cfps: CFP) -> list[Path]:
+        return [cw.note_path(self.data, cfp) for cfp in cfps]
 
     def test_lower_priority_source_yields_to_a_different_slug(self) -> None:
-        dev = sample_row(
+        dev = sample_cfp(
             name="Southern California Linux Expo - SCaLE 24x",
             source="developers.events",
             cfp_url="https://www.socallinuxexpo.org/scale/24x/cfp",
         )
-        confs = sample_row(
+        confs = sample_cfp(
             name="SCaLE",
             source="confs.tech",
             cfp_url="https://www.socallinuxexpo.org/scale/24x/cfp",
@@ -1306,12 +1389,12 @@ class TestCrossSourceDuplicateByCfpUrl(WriterTestCase):
         self.assertFalse(confs_path.exists())  # never written; it will be archived
 
     def test_higher_priority_source_keeps_its_own_note(self) -> None:
-        confs = sample_row(
+        confs = sample_cfp(
             name="SCaLE",
             source="confs.tech",
             cfp_url="https://www.socallinuxexpo.org/scale/24x/cfp",
         )
-        dev = sample_row(
+        dev = sample_cfp(
             name="Southern California Linux Expo - SCaLE 24x",
             source="developers.events",
             cfp_url="https://www.socallinuxexpo.org/scale/24x/cfp",
@@ -1328,12 +1411,12 @@ class TestCrossSourceDuplicateByCfpUrl(WriterTestCase):
         # "unchanged" short-circuit used to fire before the cross-url check and
         # the duplicate survived every run. Build both notes, then re-run the
         # lower-priority source as a fresh process (index rebuilt from disk).
-        confs = sample_row(
+        confs = sample_cfp(
             name="SCaLE",
             source="confs.tech",
             cfp_url="https://www.socallinuxexpo.org/scale/24x/cfp",
         )
-        dev = sample_row(
+        dev = sample_cfp(
             name="Southern California Linux Expo - SCaLE 24x",
             source="developers.events",
             cfp_url="https://www.socallinuxexpo.org/scale/24x/cfp",
@@ -1345,12 +1428,12 @@ class TestCrossSourceDuplicateByCfpUrl(WriterTestCase):
         self.assertEqual(cw.upsert(self.data, confs), "skipped")
 
     def test_url_normalisation_ignores_case_and_trailing_slash(self) -> None:
-        dev = sample_row(
+        dev = sample_cfp(
             name="Power Platform Days",
             source="developers.events",
             cfp_url="https://Sessionize.com/powerplatform/",
         )
-        confs = sample_row(
+        confs = sample_cfp(
             name="Power Platform Days Barcelona",
             source="confs.tech",
             cfp_url="https://sessionize.com/powerplatform",
@@ -1368,8 +1451,8 @@ class TestCrossSourceDuplicateByCfpUrl(WriterTestCase):
     def test_shared_form_across_distinct_events_is_not_merged(self) -> None:
         # JS Poland / NG Poland / AI Poland share one Google form.
         url = "https://docs.google.com/forms/d/e/ai-poland/viewform"
-        js = sample_row(name="JS Poland", cfp_url=url)
-        ng = sample_row(name="NG Poland", cfp_url=url)
+        js = sample_cfp(name="JS Poland", cfp_url=url)
+        ng = sample_cfp(name="NG Poland", cfp_url=url)
         self.assertEqual(cw.upsert(self.data, js), "new")
         self.assertEqual(cw.upsert(self.data, ng), "new")
         for p in self.paths(js, ng):
@@ -1379,13 +1462,13 @@ class TestCrossSourceDuplicateByCfpUrl(WriterTestCase):
         # Regression: two equal-priority notes for one URL must not each yield to
         # the other, or a re-run would archive both and lose the CFP.
         url = "https://app.advocu.com/events/devfest-malta"
-        a = sample_row(name="DevFest Malta 2026", source="developers.events", cfp_url=url)
-        b = sample_row(name="DevFest 2026 Malta", source="developers.events", cfp_url=url)
+        a = sample_cfp(name="DevFest Malta 2026", source="developers.events", cfp_url=url)
+        b = sample_cfp(name="DevFest 2026 Malta", source="developers.events", cfp_url=url)
         for r in (a, b):  # seed both, as a buggy/earlier run would have left them
             p = cw.note_path(self.data, r)
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(
-                f"---\ntype: cfp\nname: {r['name']}\nsource: developers.events\n"
+                f"---\ntype: cfp\nname: {r.name}\nsource: developers.events\n"
                 f"cfp_url: {url}\nshortlist: false\nsubmissions: []\n---\n\n## Notes\n\n_Add notes here._\n",
                 encoding="utf-8",
             )
@@ -1398,16 +1481,16 @@ class TestCrossSourceDuplicateByCfpUrl(WriterTestCase):
         self.assertEqual(statuses.count("skipped"), 1)
 
     def test_different_cfp_urls_are_not_merged(self) -> None:
-        a = sample_row(name="Event A", cfp_url="https://example.com/a/cfp")
-        b = sample_row(name="Event B", cfp_url="https://example.com/b/cfp")
+        a = sample_cfp(name="Event A", cfp_url="https://example.com/a/cfp")
+        b = sample_cfp(name="Event B", cfp_url="https://example.com/b/cfp")
         self.assertEqual(cw.upsert(self.data, a), "new")
         self.assertEqual(cw.upsert(self.data, b), "new")
         for p in self.paths(a, b):
             self.assertTrue(p.is_file())
 
     def test_empty_cfp_url_never_matches(self) -> None:
-        a = sample_row(name="Event A", cfp_url="")
-        b = sample_row(name="Event B", cfp_url="")
+        a = sample_cfp(name="Event A", cfp_url="")
+        b = sample_cfp(name="Event B", cfp_url="")
         self.assertEqual(cw.upsert(self.data, a), "new")
         self.assertEqual(cw.upsert(self.data, b), "new")
         for p in self.paths(a, b):
@@ -1418,9 +1501,9 @@ class TestCrossSourceDuplicateByCfpUrl(WriterTestCase):
         # once both notes are on disk exactly one row skips and the loser is left
         # for archive-orphans. (A first, fresh run can write both; the next run
         # converges.)
-        first = sample_row(name="Event One", source="developers.events",
+        first = sample_cfp(name="Event One", source="developers.events",
                            cfp_url="https://example.com/same")
-        second = sample_row(name="Event One 2027", source="developers.events",
+        second = sample_cfp(name="Event One 2027", source="developers.events",
                             cfp_url="https://example.com/same")
         cw.upsert(self.data, first)   # first run writes both
         cw.upsert(self.data, second)
@@ -1492,12 +1575,12 @@ class TestUpsertCounted(WriterTestCase):
         self.assertEqual(produced, [self.path, self.path])
 
     def test_skipped_row_is_not_recorded_as_produced(self) -> None:
-        dev = sample_row(
+        dev = sample_cfp(
             name="Southern California Linux Expo - SCaLE 24x",
             source="developers.events",
             cfp_url="https://www.socallinuxexpo.org/scale/24x/cfp",
         )
-        confs = sample_row(
+        confs = sample_cfp(
             name="SCaLE",
             source="confs.tech",
             cfp_url="https://www.socallinuxexpo.org/scale/24x/cfp",
@@ -1520,24 +1603,24 @@ class TestBenefits(WriterTestCase):
         self.assertNotIn("benefits:", text)
 
     def test_benefits_written_when_present(self) -> None:
-        row = sample_row(source="cfp.ninja", benefits=["travel", "hotel"])
+        row = sample_cfp(source="cfp.ninja", benefits=["travel", "hotel"])
         self.assertEqual(cw.upsert(self.data, row), "new")
         self.assertIn("benefits: [travel, hotel]", self.path.read_text(encoding="utf-8"))
 
     def test_benefits_change_triggers_an_update(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(source="cfp.ninja", benefits=["travel"])), "new")
-        status = cw.upsert(self.data, sample_row(source="cfp.ninja", benefits=["travel", "honorarium"]))
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="cfp.ninja", benefits=["travel"])), "new")
+        status = cw.upsert(self.data, sample_cfp(source="cfp.ninja", benefits=["travel", "honorarium"]))
         self.assertEqual(status, "updated")
         self.assertIn("benefits: [travel, honorarium]", self.path.read_text(encoding="utf-8"))
 
     def test_dropping_benefits_removes_the_line(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(source="cfp.ninja", benefits=["travel"])), "new")
-        status = cw.upsert(self.data, sample_row(source="cfp.ninja"))
+        self.assertEqual(cw.upsert(self.data, sample_cfp(source="cfp.ninja", benefits=["travel"])), "new")
+        status = cw.upsert(self.data, sample_cfp(source="cfp.ninja"))
         self.assertEqual(status, "updated")
         self.assertNotIn("benefits:", self.path.read_text(encoding="utf-8"))
 
     def test_benefits_are_preserved_by_normalize(self) -> None:
-        cw.upsert(self.data, sample_row(source="cfp.ninja", benefits=["travel"]))
+        cw.upsert(self.data, sample_cfp(source="cfp.ninja", benefits=["travel"]))
         self.assertTrue(cw.normalize_file(self.path))
         after = self.path.read_bytes()
         self.assertIn(b"benefits: [travel]", after)
@@ -1563,34 +1646,34 @@ class TestLanguages(WriterTestCase):
         self.assertNotIn("languages:", text)
 
     def test_languages_written_when_present(self) -> None:
-        cw.upsert(self.data, sample_row(languages=["english"]))
+        cw.upsert(self.data, sample_cfp(languages=["english"]))
         self.assertIn("languages: [english]", self.path.read_text(encoding="utf-8"))
 
     def test_languages_change_triggers_an_update(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(languages=["english"])), "new")
-        self.assertEqual(cw.upsert(self.data, sample_row(languages=["english", "french"])), "updated")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(languages=["english"])), "new")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(languages=["english", "french"])), "updated")
         self.assertIn("languages: [english, french]", self.path.read_text(encoding="utf-8"))
 
     def test_user_added_language_does_not_trigger_a_rewrite(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(languages=["english"])), "new")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(languages=["english"])), "new")
         self.edit(
             "languages: [english]",
             "languages: [english, spanish]",
         )
         edited = self.path.read_bytes()
 
-        status = cw.upsert(self.data, sample_row(languages=["english"]))
+        status = cw.upsert(self.data, sample_cfp(languages=["english"]))
 
         self.assertEqual(status, "unchanged")
         self.assertEqual(self.path.read_bytes(), edited)
 
     def test_removed_source_language_is_preserved_without_a_rewrite(self) -> None:
         self.assertEqual(
-            cw.upsert(self.data, sample_row(languages=["english", "spanish"])), "new"
+            cw.upsert(self.data, sample_cfp(languages=["english", "spanish"])), "new"
         )
         before = self.path.read_bytes()
 
-        status = cw.upsert(self.data, sample_row(languages=["english"]))
+        status = cw.upsert(self.data, sample_cfp(languages=["english"]))
 
         self.assertEqual(status, "unchanged")
         self.assertEqual(self.path.read_bytes(), before)
@@ -1600,13 +1683,13 @@ class TestLanguages(WriterTestCase):
 
     def test_source_language_reordering_does_not_rewrite_or_reorder(self) -> None:
         self.assertEqual(
-            cw.upsert(self.data, sample_row(languages=["english", "spanish"])), "new"
+            cw.upsert(self.data, sample_cfp(languages=["english", "spanish"])), "new"
         )
         before = self.path.read_bytes()
 
         status = cw.upsert(
             self.data,
-            sample_row(languages=["spanish", "english"]),
+            sample_cfp(languages=["spanish", "english"]),
         )
 
         self.assertEqual(status, "unchanged")
@@ -1617,7 +1700,7 @@ class TestLanguages(WriterTestCase):
 
     def test_existing_languages_survive_another_source_update(self) -> None:
         self.assertEqual(
-            cw.upsert(self.data, sample_row(languages=["english", "spanish"])), "new"
+            cw.upsert(self.data, sample_cfp(languages=["english", "spanish"])), "new"
         )
         self.edit(
             "languages: [english, spanish]",
@@ -1626,7 +1709,7 @@ class TestLanguages(WriterTestCase):
 
         status = cw.upsert(
             self.data,
-            sample_row(
+            sample_cfp(
                 location="Barcelona, Spain",
                 languages=["english", "french"],
             ),
@@ -1639,10 +1722,10 @@ class TestLanguages(WriterTestCase):
 
     def test_new_language_update_is_a_noop_on_the_next_refresh(self) -> None:
         self.assertEqual(
-            cw.upsert(self.data, sample_row(languages=["english", "spanish"]), today="2026-11-06"),
+            cw.upsert(self.data, sample_cfp(languages=["english", "spanish"]), today="2026-11-06"),
             "new",
         )
-        incoming = sample_row(languages=["english", "spanish", "french"])
+        incoming = sample_cfp(languages=["english", "spanish", "french"])
         self.assertEqual(cw.upsert(self.data, incoming, today="2026-11-09"), "updated")
         self.assertEqual(self.frontmatter()["updated"], datetime.datetime(2026, 11, 9, 0, 0))
         before = self.path.read_bytes()
@@ -1655,12 +1738,12 @@ class TestLanguages(WriterTestCase):
 
     def test_duplicate_new_incoming_languages_are_appended_once(self) -> None:
         self.assertEqual(
-            cw.upsert(self.data, sample_row(languages=["english", "spanish"])), "new"
+            cw.upsert(self.data, sample_cfp(languages=["english", "spanish"])), "new"
         )
 
         status = cw.upsert(
             self.data,
-            sample_row(
+            sample_cfp(
                 languages=["english", "spanish", "french", "french"]
             ),
         )
@@ -1672,7 +1755,7 @@ class TestLanguages(WriterTestCase):
         )
 
     def test_languages_are_case_folded_on_write(self) -> None:
-        cw.upsert(self.data, sample_row(languages=["English", "FRANÇAIS", "Deutsche"]))
+        cw.upsert(self.data, sample_cfp(languages=["English", "FRANÇAIS", "Deutsche"]))
         fm = self.frontmatter()
         self.assertEqual(fm["languages"], ["english", "français", "deutsche"])
         self.assertIn(
@@ -1681,10 +1764,10 @@ class TestLanguages(WriterTestCase):
         )
 
     def test_case_variant_language_does_not_rewrite_or_append(self) -> None:
-        self.assertEqual(cw.upsert(self.data, sample_row(languages=["english"])), "new")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(languages=["english"])), "new")
         before = self.path.read_bytes()
 
-        status = cw.upsert(self.data, sample_row(languages=["ENGLISH", "English"]))
+        status = cw.upsert(self.data, sample_cfp(languages=["ENGLISH", "English"]))
 
         self.assertEqual(status, "unchanged")
         self.assertEqual(self.path.read_bytes(), before)
@@ -1694,13 +1777,13 @@ class TestLanguages(WriterTestCase):
         # A note from before folding (or hand-edited) carries the capitals:
         # it reads as one mismatch, is rewritten lowercase once, then settles.
         self.assertEqual(
-            cw.upsert(self.data, sample_row(languages=["spanish"]), today="2026-11-06"),
+            cw.upsert(self.data, sample_cfp(languages=["spanish"]), today="2026-11-06"),
             "new",
         )
         self.assertEqual(self.frontmatter()["updated"], datetime.datetime(2026, 11, 6, 0, 0))
         self.edit("languages: [spanish]", "languages: [Spanish]")
 
-        status = cw.upsert(self.data, sample_row(languages=["spanish"]), today="2026-11-09")
+        status = cw.upsert(self.data, sample_cfp(languages=["spanish"]), today="2026-11-09")
 
         self.assertEqual(status, "updated")
         self.assertEqual(self.frontmatter()["updated"], datetime.datetime(2026, 11, 9, 0, 0))
@@ -1711,7 +1794,7 @@ class TestLanguages(WriterTestCase):
         self,
     ) -> None:
         self.assertEqual(
-            cw.upsert(self.data, sample_row(languages=["spanish"]), today="2026-11-06"),
+            cw.upsert(self.data, sample_cfp(languages=["spanish"]), today="2026-11-06"),
             "new",
         )
         self.assertEqual(self.frontmatter()["updated"], datetime.datetime(2026, 11, 6, 0, 0))
@@ -1731,7 +1814,7 @@ class TestLanguages(WriterTestCase):
         self.assertEqual(self.path.read_bytes(), after)
 
     def test_languages_are_preserved_by_normalize(self) -> None:
-        cw.upsert(self.data, sample_row(languages=["german"]))
+        cw.upsert(self.data, sample_cfp(languages=["german"]))
         self.assertTrue(cw.normalize_file(self.path))
         after = self.path.read_bytes()
         self.assertIn(b"languages: [german]", after)
@@ -1760,7 +1843,7 @@ class TestBlockLists(WriterTestCase):
     def test_block_submissions_survive_a_rewrite(self) -> None:
         self.write_initial()
         self.edit("submissions: []", 'submissions:\n  - "[[scale-a]]"\n  - "[[scale-b]]"')
-        cw.upsert(self.data, sample_row(location="Barcelona, Spain"))  # forces a rewrite
+        cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))  # forces a rewrite
         text = self.path.read_text(encoding="utf-8")
         self.assertIn("[[scale-a]]", text)
         self.assertIn("[[scale-b]]", text)
@@ -1779,20 +1862,20 @@ class TestCountryNormalization(WriterTestCase):
     """The writer canonicalises ``country`` before comparing and writing."""
 
     def test_full_name_is_written_short(self) -> None:
-        cw.upsert(self.data, sample_row(country="United Kingdom"))
+        cw.upsert(self.data, sample_cfp(country="United Kingdom"))
         self.assertEqual(self.frontmatter()["country"], "UK")
 
     def test_united_states_becomes_usa(self) -> None:
-        cw.upsert(self.data, sample_row(country="United States"))
+        cw.upsert(self.data, sample_cfp(country="United States"))
         self.assertEqual(self.frontmatter()["country"], "USA")
 
     def test_variant_then_canonical_is_unchanged(self) -> None:
         # Two sources disagreeing on the spelling must not cause a rewrite.
-        self.assertEqual(cw.upsert(self.data, sample_row(country="United Kingdom")), "new")
-        self.assertEqual(cw.upsert(self.data, sample_row(country="UK")), "unchanged")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(country="United Kingdom")), "new")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(country="UK")), "unchanged")
 
     def test_unknown_country_is_left_alone(self) -> None:
-        cw.upsert(self.data, sample_row(country="Peru"))
+        cw.upsert(self.data, sample_cfp(country="Peru"))
         self.assertEqual(self.frontmatter()["country"], "Peru")
 
     def test_normalize_file_canonicalises_existing_note(self) -> None:
@@ -1849,7 +1932,7 @@ class TestCfpUrlUtmStripping(WriterTestCase):
     """The writer strips UTM tags from ``cfp_url`` before comparing and writing."""
 
     def test_written_url_has_no_utm(self) -> None:
-        row = sample_row(cfp_url="https://sessionize.com/x?utm_source=a&utm_medium=b")
+        row = sample_cfp(cfp_url="https://sessionize.com/x?utm_source=a&utm_medium=b")
         self.assertEqual(cw.upsert(self.data, row), "new")
         self.assertEqual(self.frontmatter()["cfp_url"], "https://sessionize.com/x")
 
@@ -1871,12 +1954,12 @@ class TestCfpUrlUtmStripping(WriterTestCase):
     def test_utm_does_not_defeat_cross_source_url_match(self) -> None:
         # developers.events carries the CFP with a UTM tag, confs.tech without:
         # they must still match on the URL, so the lower-priority source skips.
-        dev = sample_row(
+        dev = sample_cfp(
             name="SCaLE",
             source="developers.events",
             cfp_url="https://www.socallinuxexpo.org/scale/24x/cfp?utm_source=dev-events",
         )
-        confs = sample_row(
+        confs = sample_cfp(
             name="Southern California Linux Expo - SCaLE 24x",
             source="confs.tech",
             cfp_url="https://www.socallinuxexpo.org/scale/24x/cfp",
@@ -1901,13 +1984,13 @@ class TestEventUrlUtmStripping(WriterTestCase):
     """The writer strips UTM tags from ``event_url`` too."""
 
     def test_written_event_url_has_no_utm(self) -> None:
-        row = sample_row(event_url="https://powerplatform.com/?utm_source=dev-events&utm_medium=link")
+        row = sample_cfp(event_url="https://powerplatform.com/?utm_source=dev-events&utm_medium=link")
         self.assertEqual(cw.upsert(self.data, row), "new")
         self.assertEqual(self.frontmatter()["event_url"], "https://powerplatform.com/")
 
     def test_utm_in_event_url_is_a_no_op_on_rerun(self) -> None:
         # The row's tags are stripped before compare, so a tag never forces a rewrite.
-        row = sample_row(event_url="https://powerplatform.com/?utm_source=a")
+        row = sample_cfp(event_url="https://powerplatform.com/?utm_source=a")
         self.assertEqual(cw.upsert(self.data, row), "new")
         self.assertEqual(cw.upsert(self.data, row), "unchanged")
 
@@ -1941,7 +2024,7 @@ class TestSubmissionsList(WriterTestCase):
     def test_submissions_list_round_trips_and_is_unchanged_on_rerun(self) -> None:
         self.write_initial()
         self.edit("submissions: []", 'submissions: ["[[a]]", "[[b-c]]"]')
-        updated = sample_row(location="Barcelona, Spain")
+        updated = sample_cfp(location="Barcelona, Spain")
         cw.upsert(self.data, updated)
         self.assertEqual(self.frontmatter()["submissions"], ["[[a]]", "[[b-c]]"])
         self.assertEqual(cw.upsert(self.data, updated), "unchanged")
@@ -1950,7 +2033,7 @@ class TestSubmissionsList(WriterTestCase):
         # A pre-rename note must keep its value when the source rewrites the note.
         self.write_initial()
         self.edit("submissions: []", 'submission: "[[legacy]]"')
-        cw.upsert(self.data, sample_row(location="Barcelona, Spain"))
+        cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))
         text = self.path.read_text(encoding="utf-8")
         self.assertIn('submissions: ["[[legacy]]"]', text)
         self.assertNotIn("submission:", text)
@@ -2011,7 +2094,7 @@ class TestYamlScalarQuoting(WriterTestCase):
 
     def test_number_like_topic_stays_a_string(self) -> None:
         # The real case: "Vancouver Microsoft 365 Summit" tags itself ``365``.
-        row = sample_row(topics=["microsoft", "365", "summit"])
+        row = sample_cfp(topics=["microsoft", "365", "summit"])
         cw.upsert(self.data, row)
         text = self.path.read_text(encoding="utf-8")
         self.assertIn('topics: [microsoft, "365", summit]', text)
@@ -2020,7 +2103,7 @@ class TestYamlScalarQuoting(WriterTestCase):
         self.assertTrue(all(isinstance(t, str) for t in topics))
 
     def test_quoted_number_like_topic_is_unchanged_on_refresh(self) -> None:
-        row = sample_row(topics=["microsoft", "365", "summit"])
+        row = sample_cfp(topics=["microsoft", "365", "summit"])
         cw.upsert(self.data, row)
         mtime = self.path.stat().st_mtime_ns
         self.assertEqual(cw.upsert(self.data, row), "unchanged")
@@ -2046,7 +2129,7 @@ class TestYamlScalarQuoting(WriterTestCase):
                 self.assertEqual(cw._yaml_str(value), value)
 
     def test_control_characters_are_escaped_and_round_trip(self) -> None:
-        row = sample_row(location="\u00c3\u0085rhus")
+        row = sample_cfp(location="\u00c3\u0085rhus")
         cw.upsert(self.data, row)
         path = cw.note_path(self.data, row)
         text = path.read_text(encoding="utf-8")
@@ -2057,7 +2140,7 @@ class TestYamlScalarQuoting(WriterTestCase):
     def test_iso_dates_stay_unquoted(self) -> None:
         # Obsidian maps the unquoted form to a date property; quoting it would
         # turn event_date/cfp_close/created/updated into text.
-        row = sample_row(topics=["365"])
+        row = sample_cfp(topics=["365"])
         cw.upsert(self.data, row)
         text = self.path.read_text(encoding="utf-8")
         self.assertIn("event_date: 2026-12-19", text)
@@ -2068,7 +2151,7 @@ class TestYamlScalarQuoting(WriterTestCase):
         self.assertNotIn('updated: "', text)
 
     def test_number_like_name_is_quoted_and_round_trips(self) -> None:
-        row = sample_row(name="2026", topics=[])
+        row = sample_cfp(name="2026", topics=[])
         cw.upsert(self.data, row)
         path = cw.note_path(self.data, row)
         text = path.read_text(encoding="utf-8")
@@ -2125,7 +2208,7 @@ class TestMetadataSafety(WriterTestCase):
         self.assertIn("Remember the deadline.", body)
 
     def test_iso_shaped_strings_are_not_yaml_dates(self) -> None:
-        row = sample_row(name="2026-01-02", topics=["2027-03-04"])
+        row = sample_cfp(name="2026-01-02", topics=["2027-03-04"])
         path = cw.note_path(self.data, row)
         cw.upsert(self.data, row)
         fm, _ = cw._read_frontmatter(path)
@@ -2176,7 +2259,7 @@ class SetPropertyTestCase(unittest.TestCase):
         self.data = Path(self._tmp.name)
         cw.reset_cfp_url_index()
         self.path = self.data / "2026" / "2026-11-30_power-platform-days-barcelona-2026.md"
-        cw.upsert(self.data, sample_row(), today="2026-11-01")
+        cw.upsert(self.data, sample_cfp(), today="2026-11-01")
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -2221,11 +2304,11 @@ class SetPropertyTestCase(unittest.TestCase):
     def test_writer_preserves_the_property_on_a_later_refresh(self) -> None:
         cw.set_property(self.path, "tier", 1)
         # An unchanged refresh rewrites nothing and keeps the tier.
-        self.assertEqual(cw.upsert(self.data, sample_row(), today="2026-11-02"), "unchanged")
+        self.assertEqual(cw.upsert(self.data, sample_cfp(), today="2026-11-02"), "unchanged")
         self.assertEqual(cw._read_frontmatter(self.path)[0]["tier"], 1)
         # A real source change rewrites the note; the tier survives and `updated`
         # advances.
-        changed = sample_row(location="Barcelona")
+        changed = sample_cfp(location="Barcelona")
         self.assertEqual(cw.upsert(self.data, changed, today="2026-11-02"), "updated")
         fm, _ = cw._read_frontmatter(self.path)
         self.assertEqual(fm["tier"], 1)

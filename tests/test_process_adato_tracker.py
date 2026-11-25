@@ -184,7 +184,7 @@ class TestRepairMojibake(unittest.TestCase):
             self.assertEqual(pat._repair_mojibake(value), value)
 
 
-class TestCollectRows(unittest.TestCase):
+class TestCollectCfps(unittest.TestCase):
     def setUp(self) -> None:
         self._orig = pat._fetch_page
         pat._fetch_page = lambda cache_path=None, offline=False: PAGE
@@ -199,56 +199,53 @@ class TestCollectRows(unittest.TestCase):
         pat._fetch_page = self._orig
 
     def test_keeps_only_entries_with_a_deadline_on_or_after_cutoff(self) -> None:
-        rows = pat.collect_rows(CUTOFF, TODAY, None)
-        # Every fixture deadline is >= 2026-11-01, so all non-ignored rows survive.
-        self.assertEqual(len(rows), 8)
+        cfps = pat._collect_cfps(CUTOFF, TODAY, None)
+        # Every fixture deadline is >= 2026-11-01, so all non-ignored CFPs survive.
+        self.assertEqual(len(cfps), 8)
 
-        late = pat.collect_rows(datetime.date(2026, 11, 8), TODAY, None)
-        names = {r["name"] for r in late}
+        late = pat._collect_cfps(datetime.date(2026, 11, 8), TODAY, None)
+        names = {cfp.name for cfp in late}
         self.assertIn("AI Agents Day", names)
         self.assertNotIn("Analytics and Data Summit 2027", names)  # closed 11-07
 
     def test_ignored_names_are_dropped(self) -> None:
-        rows = pat.collect_rows(CUTOFF, TODAY, None)
-        names = {r["name"] for r in rows}
+        cfps = pat._collect_cfps(CUTOFF, TODAY, None)
+        names = {cfp.name for cfp in cfps}
         self.assertNotIn("Dakar Bitcoin Days IV", names)  # IGNORE_TOPICS: bitcoin
         self.assertNotIn("Mobile Makers", names)          # IGNORE_TOPICS: mobile
 
     def test_collection_can_bypass_configured_topic_filters(self) -> None:
-        rows = pat.collect_rows(CUTOFF, TODAY, None, apply_filters=False)
-        names = {row["name"] for row in rows}
+        cfps = pat._collect_cfps(CUTOFF, TODAY, None, apply_filters=False)
+        names = {cfp.name for cfp in cfps}
         self.assertIn("Dakar Bitcoin Days IV", names)
         self.assertIn("Mobile Makers", names)
-        self.assertEqual(len(rows), 10)
+        self.assertEqual(len(cfps), 10)
 
     def test_broad_mode_keeps_every_historical_table_cfp(self) -> None:
         cutoff = datetime.date(2030, 1, 1)
-        self.assertEqual(pat.collect_rows(cutoff, TODAY, None), [])
-        rows = pat.collect_rows(cutoff, TODAY, None, apply_filters=False)
-        self.assertEqual(len(rows), 10)
-        self.assertIn(
-            "2026-11-07",
-            {row["cfp_close"] for row in rows},
-        )
+        self.assertEqual(pat._collect_cfps(cutoff, TODAY, None), [])
+        cfps = pat._collect_cfps(cutoff, TODAY, None, apply_filters=False)
+        self.assertEqual(len(cfps), 10)
+        self.assertIn(datetime.date(2026, 11, 7), {cfp.cfp_close for cfp in cfps})
 
     def test_virtual_row_becomes_online(self) -> None:
-        rows = pat.collect_rows(CUTOFF, TODAY, None)
-        row = next(r for r in rows if r["name"] == VIRTUAL_NAME)
-        self.assertEqual(row["location"], "Online")
-        self.assertEqual(row["country"], "Online")
+        cfps = pat._collect_cfps(CUTOFF, TODAY, None)
+        cfp = next(cfp for cfp in cfps if cfp.name == VIRTUAL_NAME)
+        self.assertEqual(cfp.location, "Online")
+        self.assertEqual(cfp.country, "Online")
 
     def test_city_and_state_join_into_location(self) -> None:
-        rows = pat.collect_rows(CUTOFF, TODAY, None)
-        row = next(r for r in rows if r["name"] == "Community Networks Conference")
-        self.assertEqual(row["location"], "Seattle, WA")
-        self.assertEqual(row["country"], "")
-        self.assertEqual(row["event_date"], "2026-11-20")
-        self.assertEqual(row["cfp_close"], "2026-11-07")
-        self.assertTrue(row["cfp_url"].startswith("https://sessionize.com/"))
+        cfps = pat._collect_cfps(CUTOFF, TODAY, None)
+        cfp = next(cfp for cfp in cfps if cfp.name == "Community Networks Conference")
+        self.assertEqual(cfp.location, "Seattle, WA")
+        self.assertIsNone(cfp.country)
+        self.assertEqual(cfp.event_date, datetime.date(2026, 11, 20))
+        self.assertEqual(cfp.cfp_close, datetime.date(2026, 11, 7))
+        self.assertTrue(cfp.cfp_url.startswith("https://sessionize.com/"))
 
     def test_html_entities_are_decoded_in_names(self) -> None:
-        rows = pat.collect_rows(CUTOFF, TODAY, None)
-        names = {r["name"] for r in rows}
+        cfps = pat._collect_cfps(CUTOFF, TODAY, None)
+        names = {cfp.name for cfp in cfps}
         self.assertIn("Global AI Sarasota \u2013 Kickoff", names)
         self.assertIn("SOAHR 2027 \u2013 SHRM-Atlanta's Annual Conference", names)
 
@@ -262,9 +259,9 @@ class TestCollectRows(unittest.TestCase):
             '</tr></tbody></table>'
         )
         pat._fetch_page = lambda cache_path=None, offline=False: html
-        rows = pat.collect_rows(CUTOFF, TODAY, None)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["location"], "Århus")
+        cfps = pat._collect_cfps(CUTOFF, TODAY, None)
+        self.assertEqual(len(cfps), 1)
+        self.assertEqual(cfps[0].location, "Århus")
 
     def test_mojibake_name_beside_an_en_dash_is_repaired(self) -> None:
         html = (
@@ -277,12 +274,12 @@ class TestCollectRows(unittest.TestCase):
             '</tr></tbody></table>'
         )
         pat._fetch_page = lambda cache_path=None, offline=False: html
-        rows = pat.collect_rows(CUTOFF, TODAY, None)
-        self.assertEqual(len(rows), 1)
+        cfps = pat._collect_cfps(CUTOFF, TODAY, None)
+        self.assertEqual(len(cfps), 1)
         self.assertEqual(
-            rows[0]["name"], "Global Power Platform Bootcamp 2027 \u2013 Castellón"
+            cfps[0].name, "Global Power Platform Bootcamp 2027 \u2013 Castellón"
         )
-        self.assertEqual(rows[0]["location"], "Castelló de la Plana")
+        self.assertEqual(cfps[0].location, "Castelló de la Plana")
 
     def test_same_name_and_deadline_is_deduped(self) -> None:
         row = (
@@ -294,24 +291,25 @@ class TestCollectRows(unittest.TestCase):
         pat._fetch_page = lambda cache_path=None, offline=False: (
             '<table class="tablesorter"><tbody>' + row + row + "</tbody></table>"
         )
-        rows = pat.collect_rows(CUTOFF, TODAY, None)
-        self.assertEqual(len([r for r in rows if r["name"] == "Repeat Conf 2027"]), 1)
+        cfps = pat._collect_cfps(CUTOFF, TODAY, None)
+        self.assertEqual(len([cfp for cfp in cfps if cfp.name == "Repeat Conf 2027"]), 1)
 
     def test_results_are_sorted_by_deadline(self) -> None:
-        rows = pat.collect_rows(CUTOFF, TODAY, None)
-        self.assertEqual([r["cfp_close"] for r in rows], sorted(r["cfp_close"] for r in rows))
+        cfps = pat._collect_cfps(CUTOFF, TODAY, None)
+        closes = [cfp.cfp_close for cfp in cfps]
+        self.assertEqual(closes, sorted(closes))
 
     def test_topics_and_benefits_are_empty(self) -> None:
-        row = pat.collect_rows(CUTOFF, TODAY, None)[0]
-        self.assertEqual(row["topics"], [])
-        self.assertNotIn("benefits", row)
-        self.assertNotIn("languages", row)
+        cfp = pat._collect_cfps(CUTOFF, TODAY, None)[0]
+        self.assertEqual(cfp.topics, ())
+        self.assertEqual(cfp.benefits, ())
+        self.assertEqual(cfp.languages, ())
 
-    def test_valid_empty_table_produces_no_rows(self) -> None:
+    def test_valid_empty_table_produces_no_cfps(self) -> None:
         pat._fetch_page = lambda cache_path=None, offline=False: (
             '<table class="tablesorter"><thead></thead><tbody></tbody></table>'
         )
-        self.assertEqual(pat.collect_rows(CUTOFF, TODAY, None), [])
+        self.assertEqual(pat._collect_cfps(CUTOFF, TODAY, None), [])
 
     def test_unexpected_nonempty_row_width_fails(self) -> None:
         pat._fetch_page = lambda cache_path=None, offline=False: (
@@ -320,7 +318,7 @@ class TestCollectRows(unittest.TestCase):
             "</tr></tbody></table>"
         )
         with self.assertRaisesRegex(ValueError, "expected 8 columns"):
-            pat.collect_rows(CUTOFF, TODAY, None)
+            pat._collect_cfps(CUTOFF, TODAY, None)
 
 
 class TestAdatoTrackerSource(unittest.TestCase):
@@ -332,15 +330,22 @@ class TestAdatoTrackerSource(unittest.TestCase):
 
     def test_get_cfps_forwards_arguments_and_returns_typed_results(self) -> None:
         filters = CFPFilters(
-            as_of=TODAY, close_on_or_after=CUTOFF, apply_source_filters=True
+            as_of=TODAY,
+            close_on_or_after=CUTOFF,
+            excluded_topics=frozenset({"excluded"}),
+            apply_source_filters=True,
         )
-        rows = [{
-            "name": "Typed Conference",
-            "event_date": "2027-01-10",
-            "cfp_close": "2026-12-01",
-            "cfp_url": "https://example.test/cfp",
-        }]
-        with mock.patch.object(pat, "collect_rows", return_value=rows) as collect:
+        cfps = [
+            CFP(
+                name="Typed Conference",
+                source="adato-tracker",
+                event_date=datetime.date(2027, 1, 10),
+                cfp_close=datetime.date(2026, 12, 1),
+                cfp_url="https://example.test/cfp",
+            ),
+            CFP(name="Excluded Conference", source="adato-tracker"),
+        ]
+        with mock.patch.object(pat, "_collect_cfps", return_value=cfps) as collect:
             result = self.source.get_cfps(filters)
 
         self.assertIs(self.source.context, self.context)
@@ -351,15 +356,12 @@ class TestAdatoTrackerSource(unittest.TestCase):
             offline=True,
             apply_filters=True,
         )
-        self.assertEqual(len(result), 1)
-        self.assertIsInstance(result[0], CFP)
-        self.assertEqual(result[0].name, "Typed Conference")
-        self.assertEqual(result[0].source, "adato-tracker")
+        self.assertEqual(result, [cfps[0]])
         self.assertEqual(result[0].cfp_close, datetime.date(2026, 12, 1))
 
     def test_get_cfps_defaults_to_the_minimum_cutoff(self) -> None:
         filters = CFPFilters(as_of=TODAY)
-        with mock.patch.object(pat, "collect_rows", return_value=[]) as collect:
+        with mock.patch.object(pat, "_collect_cfps", return_value=[]) as collect:
             self.assertEqual(self.source.get_cfps(filters), [])
 
         collect.assert_called_once_with(

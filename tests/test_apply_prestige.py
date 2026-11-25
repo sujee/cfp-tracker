@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from cfp import CFP, parse_date
 import cfp_writer as cw  # noqa: E402
 
 
@@ -45,20 +46,30 @@ TABLE = """# Ranking
 """
 
 
-def row(name: str, **overrides) -> dict:
+def cfp(name: str, **overrides) -> CFP:
     base = {
         "name": name,
         "event_date": "2027-04-12",
         "location": "Seattle, WA",
         "country": "USA",
         "cfp_close": "2027-02-01",
-        "topics": [],
+        "topics": (),
         "event_url": "https://example.org/e",
         "cfp_url": f"https://example.org/{name.lower().replace(' ', '-')}/cfp",
         "source": "developers.events",
     }
     base.update(overrides)
-    return base
+    return CFP(
+        name=base["name"],
+        source=base["source"],
+        event_url=base["event_url"],
+        cfp_url=base["cfp_url"],
+        event_date=parse_date(base["event_date"]),
+        cfp_close=parse_date(base["cfp_close"]),
+        location=base["location"],
+        country=base["country"],
+        topics=tuple(base["topics"]),
+    )
 
 
 class ApplyPrestigeTestCase(unittest.TestCase):
@@ -75,10 +86,10 @@ class ApplyPrestigeTestCase(unittest.TestCase):
         self._tmp.cleanup()
 
     def note(self, name: str, **overrides) -> Path:
-        row_ = row(name, **overrides)
-        status = cw.upsert(self.data, row_, today="2026-11-01")
+        item = cfp(name, **overrides)
+        status = cw.upsert(self.data, item, today="2026-11-01")
         self.assertIn(status, ("new", "updated", "unchanged"))
-        return cw.note_path(self.data, row_)
+        return cw.note_path(self.data, item)
 
     def tier_of(self, path: Path):
         return cw._read_frontmatter(path)[0].get("tier")

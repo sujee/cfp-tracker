@@ -21,7 +21,7 @@ uv run python src/process-all.py      # every source → data/   (uses the proje
 `src/process-all.py` runs all **enabled** sources (`INPUT_SOURCES` in `src/config_local.py`,
 which overrides the defaults in `src/config.py`; copy `src/config_local.example.py` to create it).
 Remove a source from the local list to skip it. Unmodified notes from that source stay in `data/`.
-A successful current row can take ownership from a lower-priority paused note after curation migration.
+A successful current CFP can take ownership from a lower-priority paused note after curation migration.
 Unknown or empty source lists fail the run. Sources: developers.events, cfp.ninja,
 PythonDeadlin.es, AgentConfs, confs.tech, adato-tracker, Open Tech CFPs, and every hand-curated
 file under `input/`, except `input/archived/`. Three academic listings are available separately.
@@ -38,7 +38,7 @@ file under `input/`, except `input/archived/`. Three academic listings are avail
   A failed live fetch uses a valid cached response and reports the fallback.
   Run `uv run python src/process-all.py --help` for every option.
 - The pipeline collects every enabled source before it writes notes. A collection error stops the run.
-  The reconciler then selects current rows. It renames revised notes and migrates state from duplicates.
+  The reconciler then selects current CFPs. It renames revised notes and migrates state from duplicates.
 - The archiver moves eligible archive candidates through the `archived/` symlink.
   It removes only identical live-and-archived duplicates. Conflicting copies receive numbered
 `-collision-N.md` filenames instead of causing a refresh failure. `--no-archive` disables archiving.
@@ -161,7 +161,7 @@ operation without overwriting the archived note.
   `cfp_close`, `event_url`, and `cfp_url`. When the source disagrees, it keeps your value, sets
   `conflict: true`, adds a writer-owned `## Conflict` body section, and prints a warning.
   A feed is often wrong about a deadline, so `cfp_close` accepts curation. The note path still
-  follows the source row, so a curated close does not rename the note. The writer reports a
+  follows the source CFP, so a curated close does not rename the note. The writer reports a
   `curated_fields` entry it cannot honour (`event_name`, `event_date`, or a typo) on stderr.
   A blank location is also a conflict when the note has a real one. The conflict clears when
   the source matches your value or the field leaves `curated_fields`. Everything else survives a
@@ -260,58 +260,80 @@ rounds separate instead of merging them into one speaker deadline. Every listing
 
 Each source implements the `CFPSource` protocol from `src/source_api.py`.
 A source class accepts `SourceContext` at construction.
-Its `get_cfps(filters)` method returns `list[CFP]`.
-The method does not write notes or other consumer state.
+Its `get_cfps(filters)` method returns `list[CFP]` directly.
+The method never accepts or returns normalized source-row dictionaries.
+The method does not write notes or consumer results.
 
-Use `create_source` from `src/sources.py` to construct registered sources.
-Use `get_cfps` from `src/source_api.py` to collect those source objects.
-Do not invoke source adapter CLIs from another consumer.
+See [`docs/source-api-design.md`](docs/source-api-design.md) for architecture and Mermaid diagrams.
+
+#### Collect one source
 
 ```python
 import datetime
 from pathlib import Path
 
 from cfp import CFPFilters
-from source_api import SourceContext, get_cfps
-from sources import SOURCE_NAMES, create_source
+from source_api import SourceContext
+from source_filters import ignored_topics
+from sources import create_source
 
 today = datetime.date.today()
+cutoff = today - datetime.timedelta(days=90)
 context = SourceContext(cache=Path("cache"), input_dir=Path("input"))
-selected = [create_source(name, context) for name in SOURCE_NAMES]
+source = create_source("developers.events", context)
+filters = CFPFilters.current(today, cutoff, ignored_topics())
+cfps = source.get_cfps(filters)
+```
+
+Pass `offline=True` to `SourceContext` to require cached responses.
+Network sources require a cache path.
+Manual input also accepts `cache=None` when no watchlist cache is needed.
+
+#### Collect multiple sources
+
+```python
+from cfp import CFPFilters
+from source_api import get_cfps
+from sources import SOURCE_NAMES, registered_sources
+
+selected = registered_sources(context, SOURCE_NAMES)
 collection = get_cfps(selected, CFPFilters.all(today), strict=False)
 cfps = collection.cfps
+errors = collection.error_messages
 ```
 
 - `CFPFilters.current(today, cutoff)` preserves the normal source scope and cutoff.
-- `CFPFilters.all(today)` requests every structurally valid row available to each parser.
+- `CFPFilters.all(today)` requests every structurally valid CFP available to each parser.
 - Broad mode disables cutoffs, configured topics, categories, and hard-coded source-scope exclusions.
-- Broad mode retains names, parseable close dates, CFP evidence, required URLs, and source deduplication.
+- Broad mode retains validation, CFP evidence, required identifiers, and source deduplication.
 - `strict=True` raises the first source error.
-- `strict=False` retains successful rows and records exceptions in `CFPCollection.errors`.
+- `strict=False` records exceptions in `CFPCollection.errors` and continues.
 - `CFPCollection.error_messages` supplies serializable error text.
 - `CFPCollection.by_source` groups typed CFPs by source name.
 - `CFPCollection.cfps` flattens typed CFPs in source iteration order.
-- `CFPCollection.rows_by_source` and `rows` provide legacy dictionaries at consumer boundaries.
-- `collect_cfps(context)` remains a compatibility wrapper over all 11 registered sources.
-- `select_current_groups` accepts legacy rows through `rows_by_source` without note reads or writes.
-- Apply conference types, names, and Obsidian filters outside this list API.
+- `select_current_groups` and `reconcile_cfps` accept typed CFP collections.
+- Standalone source commands pass typed CFPs to `emit_cfps` for note writes.
+- Apply conference types, names, and Obsidian filters outside the source API.
 
 `src/cfp.py` defines the immutable `CFP` model.
 Use `datetime.date` values for parsed dates.
 Use `None` for unknown dates.
-The legacy serializer preserves free-text source dates when necessary.
+Use `event_date_text` or `cfp_close_text` to preserve original source text.
+Read the rendered text through `event_date_value` and `cfp_close_value`.
 Native current filters own each source's cutoff behavior.
 Manual table rows therefore remain eligible without a rolling cutoff.
 Keep shortlist, dismissal, submissions, prestige, and note timestamps outside `CFP`.
 
-To add a source:
+#### Add a source
 
 1. Implement one source class with `name` and `get_cfps(filters)`.
 2. Accept `SourceContext` in the constructor.
-3. Return typed CFPs without writing consumer state.
+3. Construct and return `CFP` objects directly.
 4. Register the class and priority in `SOURCE_SPECS`.
 5. Add source fixtures and the common contract tests.
-6. Do not add source-specific dispatch to `src/sources.py`.
+6. Add the source to `INPUT_SOURCES` when the refresh needs it.
+7. Add a page under `docs/sources/` and update its index.
+8. Do not add source-specific dispatch or a row-conversion layer.
 
 `src/dummy_source.py` provides a minimal static example.
 It is deliberately unregistered and cannot affect a refresh.
@@ -324,14 +346,14 @@ Priority: `manual` > `developers.events` > `cfp.ninja` > `python-deadlines` > `a
 `ieee-ras` > `ccf-deadlines`. A stale higher-priority note does not block an active source.
 A deliberately skipped richer source protects its existing notes.
 Normalized submission URLs combine with compatible event names to match different paths.
-Compatible current rows with later deadlines win a same-source revision tie.
+Compatible current CFPs with later deadlines win a same-source revision tie.
 A revision updates and renames its existing note without an archived predecessor.
 The writer migrates curated fields from duplicate notes before the archiver moves those duplicates.
 
 More may be added — see `docs/sources/README.md` for scriptable/browsable-only status and
 `docs/sources/` for detailed notes. Follow the source-class procedure above when adding one.
 Keep any standalone CLI as a thin wrapper around the source parser.
-The legacy row serializer keeps the note shape stable for `src/cfp_writer.py`.
+`src/cfp_writer.py` builds internal note fields directly from typed CFPs.
 Update this file and the README in the same change.
 
 ## Files in this folder
@@ -344,12 +366,12 @@ Update this file and the README in the same change.
 - `AGENTS.md` — the "why": data shapes, note shape, pitfalls, verification.
 - `src/process-all.py` — collects enabled sources, reconciles notes, then archives orphans.
   A failed source stops the run before note writes. Skipped sources' notes stay in `data/`.
-- `src/cfp.py` — typed CFP model, explicit filters, common filtering, and legacy row conversion.
+- `src/cfp.py` — typed CFP model, explicit filters, date handling, and common filtering.
 - `src/source_api.py` — source protocol, runtime context, typed collection, and multi-source coordinator.
-- `src/sources.py` — source registry, source factory, and legacy collection wrappers.
+- `src/sources.py` — source registry and eager or lazy source construction.
 - `src/dummy_source.py` — unregistered static example of the source class contract.
-- `src/reconcile.py` — selects current rows through a pure shared helper, then renames notes and merges duplicate state.
-- `src/source_filters.py` — supplies configured topic and category filters to legacy parser wrappers.
+- `src/reconcile.py` — selects current CFPs through a pure shared helper, then renames notes and merges duplicate state.
+- `src/source_filters.py` — supplies configured topic and category filters to source classes.
 - `src/recording-finder/` — records verified conference recordings through the shared CFP-list API.
 - `src/http_cache.py` — shared online-first HTTP cache with an offline mode.
 - `src/process-developer-events.py`, `src/process-cfp-ninja.py`, `src/process-python-deadlines.py`, `src/process-confs-tech.py`, `src/process-adato-tracker.py`, `src/process-open-tech-cfps.py`, `src/process-manual-input.py` — existing per-source fetchers.

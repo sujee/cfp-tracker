@@ -1,18 +1,19 @@
-"""Resolve current source rows against existing notes before committing writes."""
+"""Resolve current typed CFPs against existing notes before committing writes."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cfp import CFP
 import cfp_writer as writer
 
 
 @dataclass
 class Candidate:
-    row: dict
+    cfp: CFP
     source: str
     target: Path
     ordinal: int
@@ -93,7 +94,7 @@ def _paused_owner(
     candidate: Candidate, existing: list[Existing], skipped_sources: set[str]
 ) -> Existing | None:
     """Return the richer paused note that protects this candidate, if any."""
-    key = writer._url_key(candidate.row.get("cfp_url"))
+    key = writer._url_key(candidate.cfp.cfp_url)
     incoming = writer._source_priority(candidate.source)
     for note in existing:
         if note.source not in skipped_sources:
@@ -106,7 +107,7 @@ def _paused_owner(
             key
             and note.url == key
             and note.path != candidate.target
-            and writer._names_compatible(note.name, candidate.row.get("name"))
+            and writer._names_compatible(note.name, candidate.cfp.name)
         ):
             return note
     return None
@@ -131,7 +132,7 @@ def _predecessor(
 ) -> Path:
     if candidate.target in paths and candidate.target not in retired_paths:
         return candidate.target
-    key = writer._url_key(candidate.row.get("cfp_url"))
+    key = writer._url_key(candidate.cfp.cfp_url)
     if not key:
         return candidate.target
     # Do not use an unparseable/non-CFP target for migration, but preserve it
@@ -150,7 +151,7 @@ def _predecessor(
                 key
                 and note.url == key
                 and note.path not in selected_targets
-                and writer._names_compatible(note.name, candidate.row.get("name"))
+                and writer._names_compatible(note.name, candidate.cfp.name)
             )
         )
     ]
@@ -168,7 +169,7 @@ def _predecessor(
 
 
 def _event_type_metadata(
-    row: dict,
+    cfp: CFP,
     target: Path,
     existing: list[Existing],
     existing_at_path: dict[Path, Existing],
@@ -182,27 +183,27 @@ def _event_type_metadata(
         and writer._as_str(target_note.fm.get("event_type")).strip()
     ):
         return writer._as_str(target_note.fm["event_type"]).strip()
-    key = writer._url_key(row.get("cfp_url"))
+    key = writer._url_key(cfp.cfp_url)
     matches = [
         note
         for note in existing
         if key
         and note.url == key
         and note.path not in retired_paths
-        and writer._names_compatible(note.name, row.get("name"))
+        and writer._names_compatible(note.name, cfp.name)
         and writer._as_str(note.fm.get("event_type")).strip()
     ]
     matches.sort(
         key=lambda note: (
             not writer._event_type_included(writer._as_str(note.fm.get("event_type"))),
-            note.source != writer._as_str(row.get("source")),
+            note.source != cfp.source,
             not note.curated,
             str(note.path),
         )
     )
     if matches:
         return writer._as_str(matches[0].fm["event_type"]).strip()
-    return writer._event_type_for({}, row)
+    return cfp.event_type or writer.infer_event_type(cfp.name)
 
 
 def _duplicates(
@@ -212,7 +213,7 @@ def _duplicates(
     predecessor: Path,
 ) -> list[Existing]:
     """Other stored versions whose user state can merge into the live target."""
-    key = writer._url_key(candidate.row.get("cfp_url"))
+    key = writer._url_key(candidate.cfp.cfp_url)
     if not key:
         return []
     return [
@@ -221,40 +222,41 @@ def _duplicates(
         if note.path not in selected_targets
         and note.path != predecessor
         and note.url == key
-        and writer._names_compatible(note.name, candidate.row.get("name"))
+        and writer._names_compatible(note.name, candidate.cfp.name)
     ]
 
 
 def _close_rank(candidate: Candidate) -> int:
-    """Later ISO deadlines win a same-source revised-CFP tie."""
-    value = writer._as_str(candidate.row.get("cfp_close"))
-    try:
-        return date.fromisoformat(value[:10]).toordinal()
-    except ValueError:
+    """Later parsed deadlines win a same-source revised-CFP tie."""
+    if candidate.cfp.cfp_close is None:
         return date.min.toordinal()
+    return candidate.cfp.cfp_close.toordinal()
 
 
 def select_current_groups(
-    rows_by_source, *, data_dir=Path()
+    cfps_by_source: dict[str, list[CFP]], *, data_dir=Path()
 ) -> list[list[Candidate]]:
-    """Select current rows without reading or changing notes or filter settings.
+    """Select current CFPs without reading or changing notes or filter settings.
 
-    The first stage chooses one row per note target by source priority. The
+    The first stage chooses one CFP per note target by source priority. The
     second groups compatible normalized CFP URLs, retaining the existing
     winner-relative, deliberately non-transitive name matching.
     """
     data_dir = Path(data_dir)
     candidates = []
     ordinal = 0
-    for source, rows in rows_by_source.items():
-        for original in rows:
+    for source, cfps in cfps_by_source.items():
+        for cfp in cfps:
             ordinal += 1
-            row = {**original, "source": source}
+            if cfp.source != source:
+                raise ValueError(
+                    f"CFP source mismatch: {source!r} contains {cfp.source!r}"
+                )
             candidates.append(
-                Candidate(row, source, writer.note_path(data_dir, row), ordinal)
+                Candidate(cfp, source, writer.note_path(data_dir, cfp), ordinal)
             )
 
-    # First choose one current row per target path. This is intentionally a
+    # First choose one current CFP per target path. This is intentionally a
     # current-data comparison, not a comparison with the note's old owner.
     by_path = {}
     for candidate in candidates:
@@ -279,16 +281,14 @@ def select_current_groups(
     groups = []
     while remaining:
         winner = remaining[0]
-        key = writer._url_key(winner.row.get("cfp_url"))
+        key = writer._url_key(winner.cfp.cfp_url)
         compatible = []
         distinct = []
         for other in remaining[1:]:
             same_cfp = (
                 key
-                and writer._url_key(other.row.get("cfp_url")) == key
-                and writer._names_compatible(
-                    winner.row.get("name"), other.row.get("name")
-                )
+                and writer._url_key(other.cfp.cfp_url) == key
+                and writer._names_compatible(winner.cfp.name, other.cfp.name)
             )
             (compatible if same_cfp else distinct).append(other)
         groups.append([winner, *compatible])
@@ -296,9 +296,9 @@ def select_current_groups(
     return groups
 
 
-def reconcile_rows(
+def reconcile_cfps(
     data_dir: Path,
-    rows_by_source: dict[str, list[dict]],
+    cfps_by_source: dict[str, list[CFP]],
     *,
     today=None,
     skipped_sources=(),
@@ -317,7 +317,7 @@ def reconcile_rows(
     retired_paths = _retired_paths(data_dir, existing)
     summaries = {
         source: {"found": 0, "new": 0, "updated": 0, "unchanged": 0, "skipped": 0}
-        for source in rows_by_source
+        for source in cfps_by_source
     }
 
     # Validate the settings that can otherwise remove a whole source before any
@@ -327,37 +327,39 @@ def reconcile_rows(
     config.validate_filter_settings()
     writer._event_type_patterns()
 
-    filtered_rows = {source: [] for source in rows_by_source}
-    for source, rows in rows_by_source.items():
-        for original in rows:
+    filtered_cfps = {source: [] for source in cfps_by_source}
+    for source, cfps in cfps_by_source.items():
+        for cfp in cfps:
             summaries[source]["found"] += 1
-            row = {**original, "source": source}
-            if writer.event_name_is_ignored(row.get("name")):
+            if cfp.source != source:
+                raise ValueError(
+                    f"CFP source mismatch: {source!r} contains {cfp.source!r}"
+                )
+            if writer.event_name_is_ignored(cfp.name):
                 summaries[source]["skipped"] += 1
                 continue
-            target = writer.note_path(data_dir, row)
+            target = writer.note_path(data_dir, cfp)
             event_type = _event_type_metadata(
-                row, target, existing, existing_at_path, retired_paths
+                cfp, target, existing, existing_at_path, retired_paths
             )
             if not writer._event_type_included(event_type):
                 summaries[source]["skipped"] += 1
                 continue
-            row["event_type"] = event_type
-            filtered_rows[source].append(row)
+            filtered_cfps[source].append(replace(cfp, event_type=event_type))
 
-    groups = select_current_groups(filtered_rows, data_dir=data_dir)
+    groups = select_current_groups(filtered_cfps, data_dir=data_dir)
 
     def skip(candidate: Candidate) -> None:
         summaries[candidate.source]["skipped"] += 1
 
     # Every path winner remains in the URL groups. Account for the same-path
     # losers that the selection helper deliberately does not return.
-    selected_counts = {source: 0 for source in filtered_rows}
+    selected_counts = {source: 0 for source in filtered_cfps}
     for group in groups:
         for candidate in group:
             selected_counts[candidate.source] += 1
-    for source, rows in filtered_rows.items():
-        summaries[source]["skipped"] += len(rows) - selected_counts[source]
+    for source, cfps in filtered_cfps.items():
+        summaries[source]["skipped"] += len(cfps) - selected_counts[source]
 
     all_targets = {candidate.target for group in groups for candidate in group}
     produced = set()
@@ -377,13 +379,13 @@ def reconcile_rows(
             )
             status = writer.upsert(
                 data_dir,
-                candidate.row,
+                candidate.cfp,
                 today=today,
                 previous_path=predecessor,
                 target_path=candidate.target,
                 deduplicate=False,
                 allow_source_takeover=True,
-                resolved_event_type=candidate.row.get("event_type"),
+                resolved_event_type=candidate.cfp.event_type,
             )
             summaries[candidate.source][status] += 1
             attempted.add(candidate.ordinal)

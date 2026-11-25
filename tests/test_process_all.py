@@ -26,23 +26,50 @@ def load_process_all():
 
 pa = load_process_all()
 import config
+from cfp import CFP, parse_date
+from source_api import CFPCollection
 import cfp_writer as writer
 
 
-def sample_row(**overrides) -> dict:
-    row = {
+def sample_cfp(**overrides) -> CFP:
+    value = {
         "name": "Wrapper Summit 2027",
         "event_date": "2027-04-01",
         "location": "Online",
         "country": "Online",
         "cfp_close": "2027-01-15",
-        "topics": ["ai"],
+        "topics": ("ai",),
         "event_url": "https://example.test",
         "cfp_url": "https://example.test/cfp",
         "source": "developers.events",
     }
-    row.update(overrides)
-    return row
+    value.update(overrides)
+    return CFP(
+        name=value["name"],
+        source=value["source"],
+        event_url=value["event_url"],
+        cfp_url=value["cfp_url"],
+        event_date=parse_date(value["event_date"]),
+        cfp_close=parse_date(value["cfp_close"]),
+        location=value["location"],
+        country=value["country"],
+        topics=tuple(value["topics"]),
+    )
+
+
+def collection(*cfps, source="developers.events") -> CFPCollection:
+    return CFPCollection({source: list(cfps)}, {})
+
+
+def empty_collection(selected, filters, strict=True) -> CFPCollection:
+    return collection(source=selected[0].name)
+
+
+def collected(*cfps):
+    def collect(selected, filters, strict=True) -> CFPCollection:
+        return collection(*cfps, source=selected[0].name)
+
+    return collect
 
 
 class TestPrintSummary(unittest.TestCase):
@@ -146,9 +173,10 @@ class PipelineTest(unittest.TestCase):
         cache = self.root / "chosen-cache"
         calls = []
 
-        def collect(name, context):
-            calls.append((name, context))
-            return []
+        def collect(selected, filters, strict=True):
+            source = selected[0]
+            calls.append((source.name, source.context, filters))
+            return collection(source=source.name)
 
         argv = self.argv(
             "--today", "2026-01-15",
@@ -159,11 +187,11 @@ class PipelineTest(unittest.TestCase):
             "--no-archive",
         )
         with mock.patch.object(config, "INPUT_SOURCES", ["developers.events", "manual"]):
-            self.assertEqual(self.run_main(argv, collect_source=collect), 0)
-        self.assertEqual([name for name, _ in calls], ["developers.events", "manual"])
-        for _name, context in calls:
-            self.assertEqual(context.today, datetime.date(2026, 1, 15))
-            self.assertEqual(context.cutoff, datetime.date(2025, 12, 1))
+            self.assertEqual(self.run_main(argv, get_cfps=collect), 0)
+        self.assertEqual([name for name, _, _ in calls], ["developers.events", "manual"])
+        for _name, context, filters in calls:
+            self.assertEqual(filters.as_of, datetime.date(2026, 1, 15))
+            self.assertEqual(filters.close_on_or_after, datetime.date(2025, 12, 1))
             self.assertEqual(context.cache, cache.resolve())
             self.assertEqual(context.input_dir, (self.root / "input").resolve())
             self.assertTrue(context.offline)
@@ -171,15 +199,15 @@ class PipelineTest(unittest.TestCase):
     def test_default_lookback_is_90_days(self) -> None:
         contexts = []
 
-        def collect(name, context):
-            contexts.append(context)
-            return []
+        def collect(selected, filters, strict=True):
+            contexts.append(filters)
+            return collection(source=selected[0].name)
 
         argv = self.argv("--today", "2026-11-15", "--no-archive")
         with mock.patch.object(config, "INPUT_SOURCES", ["developers.events"]):
-            self.assertEqual(self.run_main(argv, collect_source=collect), 0)
+            self.assertEqual(self.run_main(argv, get_cfps=collect), 0)
         self.assertEqual(len(contexts), 1)
-        self.assertEqual(contexts[0].cutoff, datetime.date(2026, 8, 17))
+        self.assertEqual(contexts[0].close_on_or_after, datetime.date(2026, 8, 17))
 
     def test_archiver_receives_the_90_day_retention_cutoff(self) -> None:
         archived = mock.Mock(return_value=[])
@@ -188,7 +216,7 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual(
                 self.run_main(
                     argv,
-                    collect_source=mock.Mock(return_value=[]),
+                    get_cfps=mock.Mock(side_effect=empty_collection),
                     _archive_orphans=archived,
                 ),
                 0,
@@ -198,12 +226,12 @@ class PipelineTest(unittest.TestCase):
         )
 
     def test_full_pipeline_retains_recent_orphans_and_archives_older_ones(self) -> None:
-        recent = sample_row(
+        recent = sample_cfp(
             name="Recent Summit",
             cfp_close="2026-11-01",
             cfp_url="https://example.test/recent-cfp",
         )
-        older = sample_row(
+        older = sample_cfp(
             name="Older Summit",
             cfp_close="2026-08-16",
             cfp_url="https://example.test/older-cfp",
@@ -216,7 +244,7 @@ class PipelineTest(unittest.TestCase):
         with mock.patch.object(config, "INPUT_SOURCES", ["developers.events"]):
             result = self.run_main(
                 self.argv("--today", "2026-11-15"),
-                collect_source=mock.Mock(return_value=[]),
+                get_cfps=mock.Mock(side_effect=empty_collection),
             )
 
         self.assertEqual(result, 0)
@@ -227,40 +255,40 @@ class PipelineTest(unittest.TestCase):
         )
 
     def test_missing_manual_input_protects_existing_manual_notes(self) -> None:
-        note = writer.note_path(self.data, sample_row(source="manual"))
-        writer.upsert(self.data, sample_row(source="manual"))
+        note = writer.note_path(self.data, sample_cfp(source="manual"))
+        writer.upsert(self.data, sample_cfp(source="manual"))
         with mock.patch.object(config, "INPUT_SOURCES", ["manual"]):
             self.assertEqual(self.run_main(self.argv()), 0)
         self.assertTrue(note.is_file())
         self.assertFalse(self.archive.exists())
 
     def test_disabled_sources_are_not_collected_or_archived(self) -> None:
-        paused = sample_row(name="Paused Summit", source="open-tech-cfps")
+        paused = sample_cfp(name="Paused Summit", source="open-tech-cfps")
         path = writer.note_path(self.data, paused)
         writer.upsert(self.data, paused)
-        collect = mock.Mock(return_value=[])
+        collect = mock.Mock(side_effect=empty_collection)
         with mock.patch.object(config, "INPUT_SOURCES", ["developers.events"]):
-            self.assertEqual(self.run_main(self.argv(), collect_source=collect), 0)
+            self.assertEqual(self.run_main(self.argv(), get_cfps=collect), 0)
         collect.assert_called_once()
-        self.assertEqual(collect.call_args.args[0], "developers.events")
+        self.assertEqual(collect.call_args.args[0][0].name, "developers.events")
         self.assertTrue(path.is_file())
 
     def test_collection_failure_writes_and_archives_nothing(self) -> None:
-        original = sample_row()
+        original = sample_cfp()
         path = writer.note_path(self.data, original)
         writer.upsert(self.data, original)
         before = path.read_bytes()
         with mock.patch.object(config, "INPUT_SOURCES", ["developers.events", "cfp.ninja"]):
             result = self.run_main(
                 self.argv(),
-                collect_source=mock.Mock(side_effect=[[] , RuntimeError("partial source")]),
+                get_cfps=mock.Mock(side_effect=[collection(), RuntimeError("partial source")]),
             )
         self.assertEqual(result, 1)
         self.assertEqual(path.read_bytes(), before)
         self.assertFalse(self.archive.exists())
 
     def test_revision_renames_existing_note_even_with_no_archive(self) -> None:
-        original = sample_row()
+        original = sample_cfp()
         writer.upsert(self.data, original, today="2026-11-01T00:00:00")
         old_path = writer.note_path(self.data, original)
         old_path.write_text(
@@ -269,13 +297,13 @@ class PipelineTest(unittest.TestCase):
             .replace("_Add notes here._", "Keep these notes."),
             encoding="utf-8",
         )
-        current = sample_row(cfp_close="2027-02-15")
+        current = sample_cfp(cfp_close="2027-02-15")
         new_path = writer.note_path(self.data, current)
 
         with mock.patch.object(config, "INPUT_SOURCES", ["developers.events"]):
             result = self.run_main(
                 self.argv("--today", "2026-11-15", "--no-archive"),
-                collect_source=mock.Mock(return_value=[current]),
+                get_cfps=mock.Mock(side_effect=collected(current)),
             )
 
         self.assertEqual(result, 0)
@@ -292,10 +320,10 @@ class PipelineTest(unittest.TestCase):
         with mock.patch.object(config, "INPUT_SOURCES", ["developers.events"]):
             result = self.run_main(
                 self.argv("--today", "2026-01-15", "--no-archive"),
-                collect_source=mock.Mock(return_value=[sample_row()]),
+                get_cfps=mock.Mock(side_effect=collected(sample_cfp())),
             )
         self.assertEqual(result, 0)
-        fm, _ = writer._read_frontmatter(writer.note_path(self.data, sample_row()))
+        fm, _ = writer._read_frontmatter(writer.note_path(self.data, sample_cfp()))
         self.assertEqual(writer._as_str(fm["created"]), "2026-01-15T00:00:00")
         self.assertEqual(writer._as_str(fm["updated"]), "2026-01-15T00:00:00")
 
@@ -315,7 +343,7 @@ class PipelineTest(unittest.TestCase):
         with mock.patch.object(config, "INPUT_SOURCES", ["developers.events"]):
             result = self.run_main(
                 argv,
-                collect_source=mock.Mock(return_value=[]),
+                get_cfps=mock.Mock(side_effect=empty_collection),
                 _archive_orphans=archived,
                 subprocess=mock.Mock(run=mock.Mock(side_effect=prestige)),
             )
@@ -325,7 +353,7 @@ class PipelineTest(unittest.TestCase):
     def test_no_prestige_skips_subprocess(self) -> None:
         with (
             mock.patch.object(config, "INPUT_SOURCES", ["developers.events"]),
-            mock.patch.object(pa, "collect_source", return_value=[]),
+            mock.patch.object(pa, "get_cfps", side_effect=empty_collection),
             mock.patch.object(pa.subprocess, "run") as run,
         ):
             self.assertEqual(self.run_main(self.argv()), 0)
@@ -334,7 +362,7 @@ class PipelineTest(unittest.TestCase):
     def test_invalid_source_selection_fails_before_collection(self) -> None:
         for selected, message in (([], "INPUT_SOURCES"), (["bad"], "bad")):
             with self.subTest(selected=selected), mock.patch.object(config, "INPUT_SOURCES", selected):
-                with mock.patch.object(pa, "collect_source") as collect:
+                with mock.patch.object(pa, "get_cfps") as collect:
                     with self.assertRaisesRegex(ValueError, message):
                         self.run_main(self.argv())
                 collect.assert_not_called()
@@ -342,7 +370,7 @@ class PipelineTest(unittest.TestCase):
     def test_invalid_event_types_fail_before_collection(self) -> None:
         with (
             mock.patch.object(config, "EVENT_TYPES", []),
-            mock.patch.object(pa, "collect_source") as collect,
+            mock.patch.object(pa, "get_cfps") as collect,
             mock.patch.object(sys, "argv", self.argv()),
         ):
             with self.assertRaisesRegex(ValueError, "EVENT_TYPES"):

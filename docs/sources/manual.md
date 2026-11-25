@@ -42,7 +42,7 @@ Table links supply event names and event URLs. Google `/url?...&q=...` wrappers 
 Watchlist pages can supply a submission URL and structured event metadata. Manual rows do not infer
 `country` from location. Empty submission URLs cannot participate in URL-based deduplication.
 
-Manual has the highest priority among current rows. The reconciler still preserves shortlist,
+Manual has the highest priority among current CFPs. The reconciler still preserves shortlist,
 dismissed, submissions, body notes, and custom properties across source changes.
 
 If the input directory is absent, the full wrapper treats manual as unavailable. Its existing notes

@@ -1,19 +1,23 @@
 """Shared-CFP recording discovery pipeline."""
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
 import re
 import sys
 from collections import Counter
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from agenda import MetadataStore, name_key, parse_agenda, event_id_for_row
+from agenda import MetadataStore, name_key, parse_agenda, event_id_for_cfp
+from cfp import CFP, CFPFilters
 from discovery import Discovery, choose_recording
 from http_cache import write_text_atomic
 from reconcile import select_current_groups
-from sources import RunContext, SOURCE_NAMES, collect_cfps
+from source_api import CFPCollection, SourceContext, get_cfps
+from sources import SOURCE_NAMES, registered_sources
 from verify import YouTubeVerifier
 
 
@@ -23,39 +27,69 @@ ACADEMIC_ROUND = re.compile(
 )
 
 
-def unique_conferences(collection) -> list[dict]:
+def _json_default(value):
+    """Serialize typed source values without converting them for processing."""
+    if isinstance(value, CFP):
+        return {
+            field.name: getattr(value, field.name)
+            for field in dataclasses.fields(value)
+        }
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.isoformat()
+    if isinstance(value, (set, frozenset)):
+        return sorted(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def unique_conferences(collection: CFPCollection) -> list[CFP]:
     """Share current-CFP selection, then search once per academic event edition."""
-    usable = {}
-    for source, rows in collection.rows_by_source.items():
-        usable[source] = [row for row in rows if str(row.get("name") or "").strip()]
+    usable = {
+        source: [cfp for cfp in cfps if cfp.name.strip()]
+        for source, cfps in collection.by_source.items()
+    }
     groups = select_current_groups(usable)
-    rows = [group[0].row for group in groups]
-    editions: dict[tuple[str, str, str], dict] = {}
-    for row in rows:
-        original_name = str(row.get("name") or "")
+    cfps = [group[0].cfp for group in groups]
+    editions: dict[tuple[str, str, str], CFP] = {}
+    for cfp in cfps:
+        original_name = cfp.name
         event_name = (
             ACADEMIC_ROUND.sub("", original_name).strip()
-            if row.get("source") == "ccf-deadlines" else original_name
+            if cfp.source == "ccf-deadlines" else original_name
         )
         key = (
-            str(row.get("event_date") or ""),
+            cfp.event_date_value,
             event_name.casefold(),
-            str(row.get("location") or "").casefold(),
+            (cfp.location or "").casefold(),
         )
         existing = editions.get(key)
         if existing is None:
-            editions[key] = {
-                **row,
-                "name": event_name,
-                "cfp_round_names": [original_name] if event_name != original_name else [],
-                "alternatives": [],
-            }
+            editions[key] = dataclasses.replace(
+                cfp,
+                name=event_name,
+                metadata={
+                    **cfp.metadata,
+                    "cfp_round_names": (
+                        [original_name] if event_name != original_name else []
+                    ),
+                    "alternatives": [],
+                },
+            )
         else:
-            existing["cfp_round_names"].append(original_name)
-            existing["alternatives"].append(row)
+            editions[key] = dataclasses.replace(
+                existing,
+                metadata={
+                    **existing.metadata,
+                    "cfp_round_names": [
+                        *existing.metadata["cfp_round_names"], original_name
+                    ],
+                    "alternatives": [*existing.metadata["alternatives"], cfp],
+                },
+            )
     return sorted(
         editions.values(),
-        key=lambda row: (str(row.get("event_date") or ""), str(row.get("name") or "").casefold()),
+        key=lambda cfp: (cfp.event_date_value, cfp.name.casefold()),
     )
 
 
@@ -68,15 +102,45 @@ def load_approvals(path: Path | None) -> dict[str, dict]:
     return {url: value for url, value in data.items() if value.get("verified") is True}
 
 
-def existing_recording_for_row(
-    row: dict, agenda_events, store: MetadataStore
+def _recording_result(cfp: CFP, **fields) -> dict:
+    """Attach the legacy report representation only when creating a result."""
+    def serialize(source: CFP) -> dict:
+        source_row = dict(source.metadata)
+        if source_row.get("alternatives"):
+            source_row["alternatives"] = [
+                serialize(alternative)
+                for alternative in source_row["alternatives"]
+            ]
+        source_row.update({
+            "name": source.name,
+            "event_date": source.event_date_value,
+            "location": source.location or "",
+            "country": source.country or "",
+            "cfp_close": source.cfp_close_value,
+            "topics": list(source.topics),
+            "event_url": source.event_url or "",
+            "cfp_url": source.cfp_url or "",
+            "source": source.source,
+        })
+        if source.benefits:
+            source_row["benefits"] = list(source.benefits)
+        if source.languages:
+            source_row["languages"] = list(source.languages)
+        if source.event_type:
+            source_row["event_type"] = source.event_type
+        return source_row
+
+    return {"source_row": serialize(cfp), **fields}
+
+
+def existing_recording_for_cfp(
+    cfp: CFP, agenda_events, store: MetadataStore
 ):
     """Return an existing series association before any network research."""
-    series = str(row.get("name") or "")
-    compact_series = name_key(series, include_year=False).replace(" ", "")
+    compact_series = name_key(cfp.name, include_year=False).replace(" ", "")
     if not compact_series:
         return None
-    source_location = set(name_key(row.get("location")).split())
+    source_location = set(name_key(cfp.location).split())
     associated = []
     for event in agenda_events:
         if name_key(event.name, include_year=False).replace(" ", "") != compact_series:
@@ -100,7 +164,7 @@ def existing_recording_for_row(
 
 
 def discover_one(
-    row: dict,
+    cfp: CFP,
     discovery: Discovery,
     verifier: YouTubeVerifier,
     agenda_events,
@@ -108,22 +172,27 @@ def discover_one(
     approvals: dict[str, dict],
     max_editions: int,
 ) -> dict:
-    associated = existing_recording_for_row(row, agenda_events, store)
+    associated = existing_recording_for_cfp(cfp, agenda_events, store)
     if associated:
         event, existing = associated
-        return {"event_id": event.event_id, "source_row": row, "status": "already_recorded", "recording": existing}
-    requested_id = event_id_for_row(row, agenda_events)
-    website_candidates, website_status = discovery.website(str(row.get("event_url") or ""))
+        return _recording_result(
+            cfp,
+            event_id=event.event_id,
+            status="already_recorded",
+            recording=existing,
+        )
+    requested_id = event_id_for_cfp(cfp, agenda_events)
+    website_candidates, website_status = discovery.website(cfp.event_url or "")
     issues = [] if website_status in {"live", "cache"} else [f"website: {website_status}"]
     all_candidates = list(website_candidates)
     # An official-site playlist has the strongest provenance and avoids an extra search.
     if not any(item.get("kind") == "youtube-playlist" for item in website_candidates):
-        requested_year_match = str(row.get("event_date") or "")[:4]
+        requested_year_match = cfp.event_date_value[:4]
         current_year = discovery.today.year
         if requested_year_match.isdigit():
             search_year = min(int(requested_year_match), current_year)
             youtube_candidates, youtube_issues = discovery.youtube(
-                str(row.get("name") or ""), search_year, max_editions
+                cfp.name, search_year, max_editions
             )
             all_candidates.extend(youtube_candidates)
             issues.extend(f"YouTube: {issue}" for issue in youtube_issues)
@@ -134,7 +203,7 @@ def discover_one(
         if manually_approved:
             candidate = {**candidate, "evidence": candidate.get("evidence", "") + " Human review approved official ownership."}
         verified, reason = verifier.verify(
-            candidate, row, agenda_events, manually_approved=manually_approved, store=store
+            candidate, cfp, agenda_events, manually_approved=manually_approved, store=store
         )
         if verified:
             accepted.append(verified)
@@ -143,32 +212,39 @@ def discover_one(
     chosen = choose_recording(accepted)
     if chosen:
         if store.recording_for(chosen["event_id"]):
-            return {"event_id": requested_id, "source_row": row, "status": "already_recorded", "recording": store.recording_for(chosen["event_id"])}
-        return {
-            "event_id": requested_id,
-            "source_row": row,
-            "status": "verified",
-            "recording": chosen,
-            "rejected_candidates": rejected,
-            "issues": issues,
-        }
+            return _recording_result(
+                cfp,
+                event_id=requested_id,
+                status="already_recorded",
+                recording=store.recording_for(chosen["event_id"]),
+            )
+        return _recording_result(
+            cfp,
+            event_id=requested_id,
+            status="verified",
+            recording=chosen,
+            rejected_candidates=rejected,
+            issues=issues,
+        )
     status = "needs_review" if all_candidates or issues else "not_found"
-    return {
-        "event_id": requested_id,
-        "source_row": row,
-        "status": status,
-        "candidates": rejected,
-        "issues": issues,
-    }
+    return _recording_result(
+        cfp,
+        event_id=requested_id,
+        status=status,
+        candidates=rejected,
+        issues=issues,
+    )
 
 
 def render_report(
-    path: Path, results: list[dict], collection, apply_changes: bool, *, sweep_complete: bool = True
+    path: Path, results: list[dict], collection: CFPCollection,
+    apply_changes: bool, *, sweep_complete: bool = True,
 ) -> None:
     additions = [item for item in results if item["status"] in {"added", "verified"}]
     existing = [item for item in results if item["status"] in {"already_recorded", "existing"}]
     counts = Counter(item["status"] for item in results)
-    source_counts = {name: len(rows) for name, rows in collection.rows_by_source.items()}
+    source_counts = {name: len(cfps) for name, cfps in collection.by_source.items()}
+    collection_errors = collection.error_messages
     lines = [
         "# New conference recordings",
         "",
@@ -233,7 +309,7 @@ def render_report(
     for source in SOURCE_NAMES:
         if source not in source_counts:
             continue
-        lines.append(f"| {source} | {source_counts[source]} | {collection.errors.get(source, '')} |")
+        lines.append(f"| {source} | {source_counts[source]} | {collection_errors.get(source, '')} |")
     lines.extend([
         "",
         "## Review status",
@@ -245,7 +321,7 @@ def render_report(
 
 
 def write_reports(
-    output: Path, results: list[dict], collection, *, today: datetime.date,
+    output: Path, results: list[dict], collection: CFPCollection, *, today: datetime.date,
     agenda_repo: Path, apply_changes: bool, sweep_complete: bool,
 ) -> None:
     """Publish complete or interim reports using one output contract."""
@@ -266,6 +342,7 @@ def write_reports(
             },
             ensure_ascii=False,
             indent=2,
+            default=_json_default,
         ),
     )
 
@@ -273,34 +350,34 @@ def write_reports(
 def run(args) -> int:
     today = datetime.date.fromisoformat(args.today)
     cache = Path(args.cache).resolve()
-    context = RunContext(
-        today=today,
-        cutoff=datetime.date(args.first_year, 1, 1),
+    context = SourceContext(
         cache=cache / "sources",
         input_dir=Path(args.input).resolve(),
         offline=args.offline,
     )
     names = args.source or list(SOURCE_NAMES)
     print(f"Collecting CFPs from {len(names)} registered sources", flush=True)
-    collection = collect_cfps(
-        context, names, apply_filters=False, strict=False
+    collection = get_cfps(
+        registered_sources(context, names), CFPFilters.all(today), strict=False
     )
-    rows_by_source_text = json.dumps(collection.rows_by_source, ensure_ascii=False, indent=2, default=str)
-    write_text_atomic(cache / "collected-cfps.json", rows_by_source_text)
+    collected_cfps_text = json.dumps(
+        collection.by_source, ensure_ascii=False, indent=2, default=_json_default
+    )
+    write_text_atomic(cache / "collected-cfps.json", collected_cfps_text)
     for source, error in collection.errors.items():
         print(f"warning: {source}: {error}", file=sys.stderr)
 
     agenda_repo = Path(args.agenda_repo).resolve()
     agenda = parse_agenda([agenda_repo / "README.md", *sorted((agenda_repo / "archives").glob("*.md"))])
     store = MetadataStore(agenda_repo / "METADATA.csv")
-    rows = unique_conferences(collection)
+    cfps = unique_conferences(collection)
     output = Path(args.output).resolve()
     write_reports(
         output, [], collection, today=today, agenda_repo=agenda_repo,
         apply_changes=not args.dry_run, sweep_complete=False,
     )
     if args.max_events:
-        rows = rows[: args.max_events]
+        cfps = cfps[: args.max_events]
     approvals = load_approvals(Path(args.approvals).resolve() if args.approvals else None)
     discovery = Discovery(
         cache, offline=args.offline, delay=args.delay, yt_dlp=args.yt_dlp, today=today
@@ -309,18 +386,20 @@ def run(args) -> int:
     results = []
     checkpoint_dir = cache / "results"
 
-    def process(index, row):
-        print(f"[{index}/{len(rows)}] {row.get('event_date')} {row.get('name')}", flush=True)
+    def process(index, cfp):
+        print(f"[{index}/{len(cfps)}] {cfp.event_date_value} {cfp.name}", flush=True)
         try:
             result = discover_one(
-                row, discovery, verifier, agenda, store, approvals, args.max_editions
+                cfp, discovery, verifier, agenda, store, approvals, args.max_editions
             )
         except Exception as exc:
-            result = {"source_row": row, "status": "needs_review", "issues": [f"pipeline: {exc}"]}
+            result = _recording_result(
+                cfp, status="needs_review", issues=[f"pipeline: {exc}"]
+            )
         return index, result
 
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = [pool.submit(process, index, row) for index, row in enumerate(rows, 1)]
+        futures = [pool.submit(process, index, cfp) for index, cfp in enumerate(cfps, 1)]
         for future in as_completed(futures):
             index, result = future.result()
             if result["status"] == "verified" and not args.dry_run:
@@ -332,7 +411,8 @@ def run(args) -> int:
                 result["metadata_change"] = change
             results.append(result)
             write_text_atomic(
-                checkpoint_dir / f"{index:05d}.json", json.dumps(result, ensure_ascii=False, indent=2)
+                checkpoint_dir / f"{index:05d}.json",
+                json.dumps(result, ensure_ascii=False, indent=2, default=_json_default),
             )
             if result["status"] in {"added", "existing"}:
                 print(f"  added: {result['recording']['url']}", flush=True)

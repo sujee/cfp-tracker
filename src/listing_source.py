@@ -1,4 +1,4 @@
-"""Shared utilities for independent event-listing adapters."""
+"""Shared utilities and standalone CLI support for event-listing sources."""
 from __future__ import annotations
 
 import argparse
@@ -6,7 +6,10 @@ import datetime
 import re
 from pathlib import Path
 
-from cfp_writer import emit_rows, parse_start_date, summary_line
+from cfp import CFPFilters
+from cfp_writer import emit_cfps, parse_start_date, summary_line
+from source_api import CFPSource, SourceContext
+from source_filters import ignored_topics
 
 
 def iso_prefix(value) -> str | None:
@@ -60,9 +63,9 @@ def conference_start_date(value) -> str:
     return parse_start_date(f"{first} {year_match.group(0)}") or "TBA"
 
 
-def run_main(source: str, collect_rows) -> int:
-    """Run one listing adapter with the common command-line options."""
-    parser = argparse.ArgumentParser(description=f"Parse the {source} event listing.")
+def run_main(source_type: type[CFPSource]) -> int:
+    """Run one listing source through the typed API and note writer."""
+    parser = argparse.ArgumentParser(description=f"Parse the {source_type.name} event listing.")
     parser.add_argument("--out", default="data")
     parser.add_argument("--today", default=datetime.date.today().isoformat())
     parser.add_argument("--months-back", type=int, default=1)
@@ -74,20 +77,24 @@ def run_main(source: str, collect_rows) -> int:
 
     today = datetime.date.fromisoformat(args.today)
     cutoff = today - datetime.timedelta(days=30 * max(1, args.months_back))
-    rows = [
-        {**row, "source": source}
-        for row in collect_rows(cutoff, today, Path(args.cache), args.offline)
-    ]
-    counts = emit_rows(
+    context = SourceContext(
+        cache=Path(args.cache),
+        input_dir=Path("input"),
+        offline=args.offline,
+    )
+    source = source_type(context)
+    filters = CFPFilters.current(today, cutoff, ignored_topics())
+    cfps = source.get_cfps(filters)
+    counts = emit_cfps(
         Path(args.out).resolve(),
-        rows,
+        cfps,
         manifest=Path(args.manifest) if args.manifest else None,
         superseded_manifest=Path(args.superseded_manifest) if args.superseded_manifest else None,
         today=args.today,
     )
     print(summary_line(
-        source,
-        len(rows),
+        source.name,
+        len(cfps),
         counts["new"],
         counts["updated"],
         counts["unchanged"] + counts["skipped"],

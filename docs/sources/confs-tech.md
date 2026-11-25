@@ -31,7 +31,7 @@ available for reconciliation.
 City and country supply a display location. Structured country and online values populate `country`.
 A specialized topic-file name becomes a topic. Rows from `general.json` do not invent a topic.
 
-This source ranks below cfp.ninja and above adato-tracker among current rows. Its CLI writes
+This source ranks below cfp.ninja and above adato-tracker among current CFPs. Its CLI writes
 `src/discovered-topics.txt` only when `--write-discovered-topics` is present.
 
 ## Evidence

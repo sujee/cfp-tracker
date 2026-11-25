@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for structured event-listing adapters and offline note generation."""
+"""Tests for typed structured event-listing adapters."""
 from __future__ import annotations
 
 import datetime
@@ -8,10 +8,9 @@ import json
 import sys
 import tempfile
 import unittest
+import yaml
 from pathlib import Path
 from unittest import mock
-
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "listings"
@@ -59,52 +58,56 @@ class TestStructuredListings(unittest.TestCase):
         shutil_source = FIXTURES / filename
         (self.cache / filename).write_text(shutil_source.read_text(encoding="utf-8"), encoding="utf-8")
 
-    def rows(self, script: str, apply_filters: bool = True) -> list[dict]:
+    def cfps(self, script: str, apply_filters: bool = True) -> list[CFP]:
         module = load_adapter(script)
         self.seed(script)
-        return module.collect_rows(
+        return module._collect_cfps(
             TODAY, TODAY, self.cache, offline=True, apply_filters=apply_filters
         )
 
     def test_agentconfs_keeps_only_current_speaking_robotics_calls(self) -> None:
-        rows = self.rows("process-agentconfs.py")
-        self.assertEqual([row["name"] for row in rows], ["Embedded Vision Summit 2027"])
-        row = rows[0]
-        self.assertEqual(row["cfp_close"], "2026-11-21")
-        self.assertEqual(row["event_date"], "2027-02-02")
-        self.assertEqual(row["event_type"], "summit")
-        self.assertEqual(row["country"], "USA")
-        self.assertEqual(row["location"], "San Francisco, USA")
+        cfps = self.cfps("process-agentconfs.py")
+        self.assertEqual([cfp.name for cfp in cfps], ["Embedded Vision Summit 2027"])
+        cfp = cfps[0]
+        self.assertEqual(cfp.cfp_close, datetime.date(2026, 11, 21))
+        self.assertEqual(cfp.event_date, datetime.date(2027, 2, 2))
+        self.assertEqual(cfp.event_type, "summit")
+        self.assertEqual(cfp.country, "USA")
+        self.assertEqual(cfp.location, "San Francisco, USA")
 
     def test_automatic_drops_estimates_and_old_records(self) -> None:
-        rows = self.rows("process-realtime-embedded-conferences.py")
-        self.assertEqual({row["name"] for row in rows}, {"RSS 2027", "IROS 2027"})
-        by_name = {row["name"]: row for row in rows}
-        self.assertEqual(by_name["RSS 2027"]["cfp_url"], "https://roboticsconference.org/information/cfp/")
-        self.assertEqual(by_name["RSS 2027"]["cfp_close"], "2026-12-04")
-        self.assertEqual(by_name["IROS 2027"]["event_date"], "2027-09-26")
+        cfps = self.cfps("process-realtime-embedded-conferences.py")
+        self.assertEqual({cfp.name for cfp in cfps}, {"RSS 2027", "IROS 2027"})
+        by_name = {cfp.name: cfp for cfp in cfps}
+        self.assertEqual(by_name["RSS 2027"].cfp_url, "https://roboticsconference.org/information/cfp/")
+        self.assertEqual(by_name["RSS 2027"].cfp_close, datetime.date(2026, 12, 4))
+        self.assertEqual(by_name["IROS 2027"].event_date, datetime.date(2027, 9, 26))
         self.assertNotIn("TAROS 2027", by_name)
 
     def test_ieee_ras_parses_each_deadline_vevent(self) -> None:
-        rows = self.rows("process-ieee-ras.py")
-        self.assertEqual([row["cfp_close"] for row in rows], ["2026-12-01", "2027-02-05"])
+        cfps = self.cfps("process-ieee-ras.py")
         self.assertEqual(
-            rows[0]["name"],
+            [cfp.cfp_close for cfp in cfps],
+            [datetime.date(2026, 12, 1), datetime.date(2027, 2, 5)],
+        )
+        self.assertEqual(
+            cfps[0].name,
             "ARSO: 2027 IEEE International Conference on Advanced Robotics and its Social Impacts (ARSO)",
         )
-        self.assertEqual(rows[0]["event_date"], "TBA")
-        self.assertEqual(rows[0]["location"], "—")
+        self.assertIsNone(cfps[0].event_date)
+        self.assertEqual(cfps[0].event_date_value, "TBA")
+        self.assertEqual(cfps[0].location, "—")
 
     def test_ccf_keeps_rounds_separate_without_mixing_initial_submission(self) -> None:
-        rows = self.rows("process-ccf-deadlines.py")
-        self.assertEqual(len(rows), 4)
-        by_name = {row["name"]: row for row in rows}
+        cfps = self.cfps("process-ccf-deadlines.py")
+        self.assertEqual(len(cfps), 4)
+        by_name = {cfp.name: cfp for cfp in cfps}
         self.assertEqual(len([name for name in by_name if name.startswith("IROS 2027")]), 1)
         self.assertEqual(len([name for name in by_name if name.startswith("RSS 2027")]), 3)
         self.assertFalse(any(name.startswith("AAAI") for name in by_name))
         stage_one = next(name for name in by_name if "Stage 1" in name and "(submission:" in name)
         self.assertNotIn("rebuttal", stage_one.casefold())
-        self.assertEqual(by_name[stage_one]["event_date"], "2027-07-06")
+        self.assertEqual(by_name[stage_one].event_date, datetime.date(2027, 7, 6))
         self.assertTrue(any("(rebuttal:" in name for name in by_name))
         self.assertTrue(any("(decision:" in name for name in by_name))
 
@@ -120,13 +123,13 @@ class TestStructuredListings(unittest.TestCase):
         }
         rounds = module._rounds(edition, TODAY)
         self.assertEqual([stage for stage, _comment, _close, _text in rounds], ["abstract", "submission"])
-        self.assertEqual(rounds[0][2], "2027-01-15")
-        self.assertEqual(rounds[1][2], "2027-01-20")
+        self.assertEqual(rounds[0][2], datetime.date(2027, 1, 15))
+        self.assertEqual(rounds[1][2], datetime.date(2027, 1, 20))
         self.assertTrue(all(close_text.endswith("AoE") for _stage, _comment, _close, close_text in rounds))
 
     def test_agentconfs_broad_mode_keeps_non_robotics_academic_and_robocon(self) -> None:
-        rows = self.rows("process-agentconfs.py", apply_filters=False)
-        by_name = {row["name"]: row for row in rows}
+        cfps = self.cfps("process-agentconfs.py", apply_filters=False)
+        by_name = {cfp.name: cfp for cfp in cfps}
         self.assertEqual(
             set(by_name),
             {
@@ -136,9 +139,9 @@ class TestStructuredListings(unittest.TestCase):
                 "General AI Summit 2027",
             },
         )
-        self.assertEqual(by_name["General AI Summit 2027"]["topics"], ["ai-general"])
-        self.assertNotIn("physical.ai", by_name["RoboCon 2027"]["topics"])
-        self.assertIn("robotics", by_name["RSS 2027"]["topics"])
+        self.assertEqual(by_name["General AI Summit 2027"].topics, ("ai-general",))
+        self.assertNotIn("physical.ai", by_name["RoboCon 2027"].topics)
+        self.assertIn("robotics", by_name["RSS 2027"].topics)
 
     def test_agentconfs_broad_robot_framework_has_no_synthetic_domain_topics(self) -> None:
         script = "process-agentconfs.py"
@@ -156,21 +159,21 @@ class TestStructuredListings(unittest.TestCase):
         })
         (self.cache / CACHE_FILES[script]).write_text(json.dumps(data), encoding="utf-8")
 
-        rows = module.collect_rows(
+        cfps = module._collect_cfps(
             TODAY, TODAY, self.cache, offline=True, apply_filters=False
         )
-        row = next(row for row in rows if row["name"] == "Robot Framework Conference 2027")
-        self.assertEqual(row["cfp_close"], "2020-01-01")
-        self.assertEqual(row["topics"], ["test-automation"])
+        cfp = next(cfp for cfp in cfps if cfp.name == "Robot Framework Conference 2027")
+        self.assertEqual(cfp.cfp_close, datetime.date(2020, 1, 1))
+        self.assertEqual(cfp.topics, ("test-automation",))
 
     def test_automatic_broad_mode_keeps_archived_and_month_precision(self) -> None:
-        rows = self.rows(
+        cfps = self.cfps(
             "process-realtime-embedded-conferences.py", apply_filters=False
         )
-        by_name = {row["name"]: row for row in rows}
+        by_name = {cfp.name: cfp for cfp in cfps}
         self.assertEqual(set(by_name), {"RSS 2027", "IROS 2027", "TAROS 2027", "ICRA 2026"})
-        self.assertEqual(by_name["TAROS 2027"]["cfp_close"], "2027-04-10")
-        self.assertEqual(by_name["ICRA 2026"]["cfp_close"], "2025-09-15")
+        self.assertEqual(by_name["TAROS 2027"].cfp_close, datetime.date(2027, 4, 10))
+        self.assertEqual(by_name["ICRA 2026"].cfp_close, datetime.date(2025, 9, 15))
 
     def test_automatic_broad_non_robotics_rows_have_no_synthetic_domain_topics(self) -> None:
         script = "process-realtime-embedded-conferences.py"
@@ -187,33 +190,35 @@ class TestStructuredListings(unittest.TestCase):
         })
         (self.cache / CACHE_FILES[script]).write_text(json.dumps(records), encoding="utf-8")
 
-        rows = module.collect_rows(
+        cfps = module._collect_cfps(
             TODAY, TODAY, self.cache, offline=True, apply_filters=False
         )
-        row = next(row for row in rows if row["name"] == "General AI 2027")
-        self.assertEqual(row["topics"], [])
+        cfp = next(cfp for cfp in cfps if cfp.name == "General AI 2027")
+        self.assertEqual(cfp.topics, ())
 
     def test_ccf_broad_mode_keeps_aaai_and_historical_rounds(self) -> None:
-        rows = self.rows("process-ccf-deadlines.py", apply_filters=False)
-        self.assertEqual(len(rows), 5)
-        aaai = next(row for row in rows if row["name"].startswith("AAAI 2027"))
-        self.assertTrue(aaai["cfp_close"].startswith("2026-07-28"))
-        self.assertEqual(aaai["topics"], [])
+        cfps = self.cfps("process-ccf-deadlines.py", apply_filters=False)
+        self.assertEqual(len(cfps), 5)
+        aaai = next(cfp for cfp in cfps if cfp.name.startswith("AAAI 2027"))
+        self.assertEqual(aaai.cfp_close, datetime.date(2026, 7, 28))
+        self.assertTrue(aaai.cfp_close_text.startswith("2026-07-28"))
+        self.assertTrue(aaai.cfp_close_value.startswith("2026-07-28"))
+        self.assertEqual(aaai.topics, ())
 
     def test_ieee_ras_broad_mode_keeps_historical_deadlines(self) -> None:
-        rows = self.rows("process-ieee-ras.py", apply_filters=False)
-        self.assertEqual(len(rows), 3)
-        self.assertEqual(rows[0]["cfp_close"], "2026-11-01")
-        self.assertTrue(rows[0]["name"].startswith("Old Robotics:"))
+        cfps = self.cfps("process-ieee-ras.py", apply_filters=False)
+        self.assertEqual(len(cfps), 3)
+        self.assertEqual(cfps[0].cfp_close, datetime.date(2026, 11, 1))
+        self.assertTrue(cfps[0].name.startswith("Old Robotics:"))
 
     def test_every_adapter_assigns_both_domain_topics(self) -> None:
         for script in ADAPTERS:
             with self.subTest(script=script):
-                for row in self.rows(script):
-                    self.assertIn("robotics", row["topics"])
-                    self.assertIn("physical.ai", row["topics"])
+                for cfp in self.cfps(script):
+                    self.assertIn("robotics", cfp.topics)
+                    self.assertIn("physical.ai", cfp.topics)
                     physical_variants = [
-                        topic for topic in row["topics"]
+                        topic for topic in cfp.topics
                         if topic.casefold().replace(".", "").replace("-", "").replace(" ", "") == "physicalai"
                     ]
                     self.assertEqual(len(physical_variants), 1)
@@ -221,22 +226,15 @@ class TestStructuredListings(unittest.TestCase):
     def test_every_adapter_can_bypass_configured_topic_filters(self) -> None:
         for script in ADAPTERS:
             with self.subTest(script=script):
-                baseline = self.rows(script)
-                ignored_name = baseline[0]["name"]
+                baseline = self.cfps(script)
+                ignored_name = baseline[0].name
                 with mock.patch.object(config, "IGNORE_TOPICS", [ignored_name]):
-                    filtered = self.rows(script)
-                    unfiltered = self.rows(script, apply_filters=False)
-                self.assertNotIn(ignored_name, {row["name"] for row in filtered})
-                self.assertIn(ignored_name, {row["name"] for row in unfiltered})
-                for row in baseline:
-                    self.assertIn(row, unfiltered)
-
-    def test_domain_topic_variants_are_normalized(self) -> None:
-        from listing_source import with_domain_topics
-
-        self.assertEqual(with_domain_topics(["robotics"]), ["robotics", "physical.ai"])
-        self.assertEqual(with_domain_topics(["Physical AI", "robotics"]), ["physical.ai", "robotics"])
-        self.assertEqual(with_domain_topics(["physical-ai", "robotics", "Physical AI"]), ["physical.ai", "robotics"])
+                    filtered = self.cfps(script)
+                    unfiltered = self.cfps(script, apply_filters=False)
+                self.assertNotIn(ignored_name, {cfp.name for cfp in filtered})
+                self.assertIn(ignored_name, {cfp.name for cfp in unfiltered})
+                for cfp in baseline:
+                    self.assertIn(cfp, unfiltered)
 
     def test_standalone_listing_adapter_writes_note_with_source(self) -> None:
         module = load_adapter("process-agentconfs.py")
@@ -262,6 +260,13 @@ class TestStructuredListings(unittest.TestCase):
         self.assertIn("physical.ai", frontmatter["topics"])
         self.assertEqual(yaml.safe_load(manifest.read_text(encoding="utf-8")), [notes[0].relative_to(out).as_posix()])
 
+    def test_domain_topic_variants_are_normalized(self) -> None:
+        from listing_source import with_domain_topics
+
+        self.assertEqual(with_domain_topics(["robotics"]), ["robotics", "physical.ai"])
+        self.assertEqual(with_domain_topics(["Physical AI", "robotics"]), ["physical.ai", "robotics"])
+        self.assertEqual(with_domain_topics(["physical-ai", "robotics", "Physical AI"]), ["physical.ai", "robotics"])
+
 
 class TestAgentConfsSource(unittest.TestCase):
     def setUp(self) -> None:
@@ -274,15 +279,22 @@ class TestAgentConfsSource(unittest.TestCase):
     def test_get_cfps_forwards_arguments_and_returns_typed_results(self) -> None:
         cutoff = datetime.date(2026, 11, 1)
         filters = CFPFilters(
-            as_of=TODAY, close_on_or_after=cutoff, apply_source_filters=True
+            as_of=TODAY,
+            close_on_or_after=cutoff,
+            excluded_topics=frozenset({"excluded"}),
+            apply_source_filters=True,
         )
-        rows = [{
-            "name": "Typed Robotics Summit",
-            "event_date": "2027-01-10",
-            "cfp_close": "2026-12-01",
-            "cfp_url": "https://example.test/cfp",
-        }]
-        with mock.patch.object(self.module, "collect_rows", return_value=rows) as collect:
+        cfps = [
+            CFP(
+                name="Typed Robotics Summit",
+                source="agentconfs",
+                event_date=datetime.date(2027, 1, 10),
+                cfp_close=datetime.date(2026, 12, 1),
+                cfp_url="https://example.test/cfp",
+            ),
+            CFP(name="Excluded Robotics Summit", source="agentconfs"),
+        ]
+        with mock.patch.object(self.module, "_collect_cfps", return_value=cfps) as collect:
             result = self.source.get_cfps(filters)
 
         self.assertIs(self.source.context, self.context)
@@ -293,15 +305,12 @@ class TestAgentConfsSource(unittest.TestCase):
             offline=True,
             apply_filters=True,
         )
-        self.assertEqual(len(result), 1)
-        self.assertIsInstance(result[0], CFP)
-        self.assertEqual(result[0].name, "Typed Robotics Summit")
-        self.assertEqual(result[0].source, "agentconfs")
+        self.assertEqual(result, [cfps[0]])
         self.assertEqual(result[0].cfp_close, datetime.date(2026, 12, 1))
 
     def test_get_cfps_defaults_to_the_minimum_cutoff(self) -> None:
         filters = CFPFilters(as_of=TODAY)
-        with mock.patch.object(self.module, "collect_rows", return_value=[]) as collect:
+        with mock.patch.object(self.module, "_collect_cfps", return_value=[]) as collect:
             self.assertEqual(self.source.get_cfps(filters), [])
 
         collect.assert_called_once_with(

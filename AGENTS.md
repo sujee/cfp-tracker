@@ -20,14 +20,15 @@ data source for the `cfps` base in the dashboard (`0-dashboard/bases/cfps.base`)
 ## Documentation style
 
 - Write `README.md` for human users. Keep it concise and focused on setup, configuration, and
-  daily tasks. Put detailed implementation rules in `INSTRUCTIONS.md`, `AGENTS.md`, or `docs/spec.md`.
+  daily tasks. Put detailed implementation rules in `INSTRUCTIONS.md`, `AGENTS.md`, or current design documents under `docs/`.
 - Load the `asd-ste100` skill before rewriting documentation.
 - Use STE-flavored writing for explanatory prose. Use strict ASD-STE100 writing for procedures,
   warnings, and instructions where a misreading has a cost.
 - Use active voice and simple tenses. Give one instruction per sentence. Keep instructions to 20
   words or fewer per sentence and descriptions to 25 words or fewer.
-- Keep current implementation rules in `INSTRUCTIONS.md` or this file. `docs/spec.md` is a
-  historical snapshot. Do not present it as current behavior.
+- Keep current implementation rules in `INSTRUCTIONS.md` or this file.
+  Keep the source architecture in `docs/source-api-design.md`.
+  `docs/spec.md` is a historical snapshot. Do not present it as current behavior.
 - Do not use semicolons or phrasal verbs. Use lists for three or more steps or conditions. Use the
   same term for the same concept throughout a document.
 - Preserve technical terms, conditions, scope, and uncertainty. Do not remove required details only
@@ -90,9 +91,9 @@ same cutoff for rolling-window retention. Live fetches refresh the cache. Offlin
 cached files.
 
 `process-all.py` validates configuration before source collection. It collects every enabled source
-before note writes. `reconcile.py` selects current rows and preserves curated fields when it updates
+before note writes. `reconcile.py` selects current CFPs and preserves curated fields when it updates
 or renames a note. The summary's source × event-type matrix counts live notes after reconciliation
-and archiving. The row totals count all collected rows.
+and archiving. The row totals count all collected CFPs.
 
 `src/normalize-data.py` re-emits existing CFP notes to the current shape. It moves frontmatter
 `notes` into the body. It ignores non-CFP Markdown files and is idempotent.
@@ -112,13 +113,13 @@ Everything an agent needs is here, deliberately:
 - `src/discovered-topics.txt` — reference-only confs.tech topics. Write it explicitly with
   `--write-discovered-topics`. Normal refreshes leave it unchanged.
 - `src/process-all.py` — collects enabled sources before note writes, reconciles notes, then archives.
-- `src/cfp.py` — the immutable `CFP` model, explicit `CFPFilters`, common filtering, and legacy row conversion.
+- `src/cfp.py` — the immutable `CFP` model, explicit `CFPFilters`, date handling, and common filtering.
 - `src/source_api.py` — the `CFPSource` protocol, `SourceContext`, typed `CFPCollection`, and common `get_cfps` coordinator.
-- `src/sources.py` — the source registry and class factory, plus legacy collection wrappers.
+- `src/sources.py` — the source registry and eager or lazy source construction.
 - `src/dummy_source.py` — an unregistered static source that demonstrates the class contract.
 - `src/reconcile.py` — resolves current ownership through pure `select_current_groups`, plus existing note paths and duplicate merges.
-- `src/source_filters.py` — shares configured topic and confs.tech category filters with legacy parser wrappers.
-- `src/recording-finder/` — reuses broad CFP collection and pure current-row selection to discover verified recordings.
+- `src/source_filters.py` — shares configured topic and confs.tech category filters with source classes.
+- `src/recording-finder/` — reuses broad CFP collection and pure current-CFP selection to discover verified recordings.
 - `src/http_cache.py` — the online-first HTTP cache, atomic writes, and offline behavior.
 - `src/process-developer-events.py` — developers.events fetcher (was `src/build-open-cfps.py`; that name remains as a shim).
 - `src/process-cfp-ninja.py` — cfp.ninja fetcher (public `api/v0/events`).
@@ -148,6 +149,7 @@ Everything an agent needs is here, deliberately:
   attendance, acceptance rate, or program pedigree.
 - `src/prestige.py` — parses `prestige.md` and matches a note name to a tier.
 - `src/apply-prestige.py` — stamps `tier`; `--check` reports per-row match counts and writes nothing.
+- `docs/source-api-design.md` — current typed source architecture, responsibilities, and Mermaid diagrams.
 - `docs/sources/README.md` — source index with HTTP-verified status; detailed notes in `docs/sources/`.
 - `pyproject.toml` / `uv.lock` / `requirements.txt` — the uv project (PyYAML + pycountry); `uv sync` creates
   the `.venv`, then `uv run python src/…` uses it.
@@ -211,7 +213,7 @@ whole tree.
 
 `curated_fields` lists the source-owned fields the user owns. The writer checks `location`,
 `country`, `cfp_close`, `event_url`, and `cfp_url`. `cfp_close` is curatable because a feed is
-often wrong about a deadline, but the note path still follows the source row, so a curated close
+often wrong about a deadline, but the note path still follows the source CFP, so a curated close
 never renames the note. `event_name` and `event_date` still define identity and the year folder,
 so they stay source-owned. A source value that differs from a curated field is a conflict.
 The writer keeps the note's value, sets `conflict: true`, writes a writer-owned `## Conflict` body
@@ -265,10 +267,10 @@ don't carry them are rendered exactly as before (no empty line).
 ## Output and reconciliation
 
 The retired aggregate report no longer belongs to the refresh path. Every adapter produces typed
-CFPs through its source class. Legacy wrappers serialize them to note rows. `sources.py` supplies
-the source registry and class factory. `source_api.py` supplies the runtime context and coordinator.
+CFPs through its source class. The writer builds internal note fields directly from those CFPs.
+`sources.py` supplies the registry and source construction. `source_api.py` supplies runtime dependencies and coordination.
 `reconcile.py` selects current winners before any note writes. Standalone adapter commands use the
-same reconciler through `cfp_writer.emit_rows`.
+same reconciler through `cfp_writer.emit_cfps`.
 They produce live and merged-duplicate manifests for external archive runs.
 External callers must pass both manifest types and protect other paused sources explicitly.
 
@@ -293,7 +295,7 @@ External callers must pass both manifest types and protect other paused sources 
   pipeline stage.
 - **The source-owned fields are regenerated; everything else survives a refresh.**
   `event_name`, `event_date`, `location`, `country`, `cfp_close`, `benefits`, `languages`,
-  `event_url`, `cfp_url`, `source` are rebuilt from the row; `shortlist`, `dismissed`,
+  `event_url`, `cfp_url`, `source` are rebuilt from the CFP; `shortlist`, `dismissed`,
   `submissions`, the `## Notes` body, and any *extra* frontmatter property you add (e.g. `priority`,
   `tags`, a nested `contact:` map) are preserved. `type: cfp` is fixed.
   Legacy `name` is a fallback for `event_name`. A rewrite removes `name`. Renaming this key alone does not advance `updated`.
@@ -319,10 +321,10 @@ External callers must pass both manifest types and protect other paused sources 
   replacements. Empty lists and unknown type names raise `ValueError` before any source or archive
   subprocess instead of silently archiving broadly.
 - **`IGNORE_NAMES` filters literal event-name fragments, not only prefixes.** `cfp_writer.upsert`
-  case-folds each configured string and skips any row whose name contains it anywhere. The `.NET`
+  case-folds each configured string and skips any CFP whose name contains it anywhere. The `.NET`
   entry in the example/local configuration therefore rejects both `.NET Conf` and
   `Azure .NET Developer Days`. The check runs before
-  note-path creation, event-type inference, and URL deduplication. Skipped rows enter no manifest, so
+  note-path creation, event-type inference, and URL deduplication. Skipped CFPs enter no manifest, so
   untouched existing notes archive normally. Empty or non-string settings fail without writing a note.
   `IGNORE_TOPICS` remains a separate, adapter-level name/topic/tag filter.
 - **`topics` and `languages` are cumulative, not replaced.** `_merge_list` keeps the existing list verbatim
@@ -354,7 +356,7 @@ External callers must pass both manifest types and protect other paused sources 
   user-owned list of source field names. The writer checks `location`, `country`, `cfp_close`,
   `event_url`, and `cfp_url`. `cfp_close` is included because feeds get deadlines wrong. Its value
   is user-owned, but the note path stays source-driven: `note_path` builds the filename and year
-  folder from the row, so a curated close never renames the note. `event_name` and `event_date`
+  folder from the CFP, so a curated close never renames the note. `event_name` and `event_date`
   remain source-owned because they define identity. When the source value differs, the note
   value is kept, `conflict: true` is written, and a writer-owned `## Conflict` body section records
   the field and both values. A blank location is also a conflict when the note has a real one,
@@ -444,37 +446,38 @@ External callers must pass both manifest types and protect other paused sources 
   markdown — including a Google redirect URL — leaks into the name and slug. The CFP-Close
   cell keeps free text but drops a trailing `"/ Unstated"` (`Dec 2026 / Unstated` → `Dec 2026`).
 
-- **Current rows decide source ownership.** `sources.SOURCE_PRIORITY` ranks `manual` first.
+- **Current CFPs decide source ownership.** `sources.SOURCE_PRIORITY` ranks `manual` first.
   The remaining order is developers.events, cfp.ninja, PythonDeadlin.es, AgentConfs, confs.tech,
   adato-tracker, Open Tech CFPs, automaticDai, IEEE RAS, and CCF Deadlines. AgentConfs filters its
   listing to robotics speaking calls and rejects academic records. The three academic listing
   adapters are registered but excluded from the default `INPUT_SOURCES`. CCF deadline rows retain
   abstract, submission, rebuttal, and decision stages in their names. The reconciler compares these
-  priorities only among rows collected for the
+  priorities only among CFPs collected for the
   current run. A stale higher-priority
   note cannot suppress an active lower-priority source forever. A deliberately skipped richer source
   still protects its existing notes. Standalone adapters treat every other source as paused.
-- **Identity is not the filename.** The reconciler first picks one current row per target path.
+- **Identity is not the filename.** The reconciler first picks one current CFP per target path.
   It then matches normalized submission URLs with `_names_compatible` to resolve different names.
   Scheme and host comparison ignore case. Paths and query values preserve case because form IDs
   may be case-sensitive. Years do not affect name compatibility. A shared form alone cannot merge
   incompatible event names. Deadline and name changes update and rename the existing note at its
-  canonical path. No archived predecessor remains. Current compatible rows are revised CFPs on a
+  canonical path. No archived predecessor remains. Current compatible CFPs are revisions on a
   priority tie. The later deadline wins.
 - **A revision preserves state while duplicate merges archive losers.** The writer accepts an
   existing note path. It carries `shortlist`, `dismissed`, submissions, body notes, custom
   properties, sticky event types, and `created` to the target. A field listed in `curated_fields`
-  keeps the note's value instead of the current row's. `merge_curation` copies such a value from a
+  keeps the note's value instead of the current CFP's. `merge_curation` copies such a value from a
   duplicate loser when the survivor does not own that field. The surviving note preserves live
-  source values from the current row. The archiver receives only merged duplicate paths separately.
-- **Legacy low-level APIs have narrower behavior.** `upsert_counted` records non-skipped paths for
-  callers that still use it directly. Adapter commands use `emit_rows` instead. The full pipeline
+  source values from the current CFP. The archiver receives only merged duplicate paths separately.
+- **Low-level writer APIs have narrower behavior.** `upsert_counted` records non-skipped paths for
+  callers that use it directly. Adapter commands use `emit_cfps` instead. The full pipeline
   uses structured reconciliation results, not manifests or child-process summary parsing.
-  Skipped results appear under `unchanged` in summaries, so `found` still counts collected rows.
+  Skipped results appear under `unchanged` in summaries, so `found` still counts collected CFPs.
 - **Each source implements one class.** The class has a `name` and `get_cfps(filters) -> list[CFP]`.
   `SourceContext` supplies cache, input, and offline dependencies at construction.
 - **The `CFP` model is immutable.** Dates use `datetime.date`, and list values use tuples.
-  Unknown dates are `None`. The legacy row serializer retains unparseable source text.
+  Unknown dates are `None`. Optional text fields retain unparseable or timezone-qualified source dates.
+  `event_date_value` and `cfp_close_value` provide stable rendered text.
   Note-owned state does not belong in `CFP`.
 - **The common coordinator accepts source objects.** `source_api.get_cfps(sources, filters)` supports strict and non-strict errors.
   `CFPCollection.by_source` and `.cfps` expose typed results.
@@ -484,10 +487,11 @@ External callers must pass both manifest types and protect other paused sources 
   `CFPFilters.all` bypasses cutoffs, configured exclusions, categories, and hard-coded source scopes.
   Broad mode retains parser validation, CFP evidence, required identifiers, and source deduplication.
 - **Registration has no source-specific dispatch.** `sources.create_source` uses the class named in each `SOURCE_SPECS` entry.
+  `registered_sources(context)` supplies lazy objects for all 11 sources by default.
   Add one class, one registry entry, fixtures, and common contract tests for each new source.
-- **Legacy collection remains available.** `collect_cfps(context)` reads all 11 sources by default.
-  `collect_source`, `collect_all`, `CFPCollection.rows_by_source`, and `.rows` emit legacy dictionaries.
-- **Current-row selection is a pure shared operation.** `select_current_groups(rows_by_source)` applies the same path priority and CFP URL/name compatibility rules as note reconciliation. It does not read notes, apply event filters, or write files. Recording Finder uses it instead of duplicating reconciliation logic.
+  Source APIs and writer inputs use CFP objects directly. No normalized source-row API remains.
+- **Current-CFP selection is a pure shared operation.** `select_current_groups(cfps_by_source)` applies path priority and CFP URL/name compatibility.
+  It does not read notes, apply event filters, or write files. Recording Finder and note reconciliation share it.
 - **Recording additions describe their actual edition.** The finder skips a conference series with an existing recording before any website or YouTube research. A current CFP without a recording can discover an earlier playlist. The importer resolves that playlist to its actual agenda event and updates only that exact `METADATA.csv` event ID. It rejects later recording editions and explicit regional mismatches. It requires official ownership evidence, conference and edition agreement, non-promotional content, clear agenda identity, and a publication date on or after the event date. Search results need separate ownership approval. Automatic failures stay in the review queue. They do not prove that recordings are absent.
 - **Never build frontmatter by hand-stringing values.** Use `cfp_writer`'s helpers; an
   unquoted name with `": "` (e.g. `Agentics Day: MCP + Agents Europe`) produces invalid YAML
@@ -540,7 +544,7 @@ External callers must pass both manifest types and protect other paused sources 
   file, never the events file.
 - Each adapter collapses exact export duplicates before reconciliation. Do not deduplicate by name
   alone. Confs.tech includes deadline, event date, location, and CFP URL in its export key.
-  `reconcile_rows` then resolves current ownership, revision renames, and duplicate merges.
+  `reconcile_cfps` then resolves current ownership, revision renames, and duplicate merges.
 - **`tier` is curated, not derived — and it must never be inferred from feed data.** No source
   carries attendance, acceptance rate, or program pedigree, so any "prestige score" computed
   from what the feeds give you (deadline length, co-located events, benefits) would just measure

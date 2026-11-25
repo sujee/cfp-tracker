@@ -14,6 +14,7 @@ command.
 - [Manual input and watchlists](#manual-input-and-watchlists)
 - [Archiving](#archiving)
 - [Troubleshooting](#troubleshooting)
+- [Source API](#source-api)
 - [Development](#development)
 - [Other documents](#other-documents)
 
@@ -23,7 +24,7 @@ One refresh runs five stages, in this order:
 
 1. Check the configuration.
 2. Collect every enabled source into memory.
-3. Reconcile the rows and choose one owner for each note path.
+3. Reconcile typed CFPs and choose one owner for each note path.
 4. Write the notes that changed.
 5. Apply archive and retention rules to unproduced and duplicate notes.
 
@@ -168,7 +169,7 @@ to a default.
 
 | Setting | Default | Effect |
 |---|---|---|
-| `INPUT_SOURCES` | All seven sources | Sources to fetch. Remove a source to skip it. Its notes stay in `data/`. |
+| `INPUT_SOURCES` | Eight general sources | Sources to fetch. Remove a source to skip it. Its notes stay in `data/`. Academic sources are opt-in. |
 | `CONFS_TECH_TOPICS` | `devops`, `opensource`, `python`, `ai` | Topic files to read from confs.tech. `general` is always included. An empty set reads every topic. |
 | `EVENT_TYPES` | `conference`, `summit`, `workshop` | Event types to keep. The pipeline archives the other notes. |
 | `EVENT_TYPE_KEYWORDS` | Meetup, summit, workshop, hackathon, webinar aliases | Name patterns used to infer `event_type`. Order sets precedence. |
@@ -366,6 +367,49 @@ duplicates collapse by deleting only the live duplicate. Conflicting copies rece
 | A manual file is ignored | The file is in `input/archived/`, or manual input is disabled. | Move the file outside `input/archived/`, or enable `manual` in `INPUT_SOURCES`. |
 | A CFP link is dead | The hosting platform shut down. | Run `check-links.py`, then use the event URL. |
 
+## Source API
+
+Every source class accepts `SourceContext` and returns typed `CFP` objects.
+Use `create_source` for one source.
+Use `registered_sources` and `get_cfps` for multiple sources.
+Do not invoke source CLIs from consumer code.
+
+```python
+import datetime
+from pathlib import Path
+
+from cfp import CFPFilters
+from source_api import SourceContext, get_cfps
+from sources import SOURCE_NAMES, registered_sources
+
+context = SourceContext(cache=Path("cache"), input_dir=Path("input"))
+selected = registered_sources(context, SOURCE_NAMES)
+filters = CFPFilters.all(datetime.date.today())
+collection = get_cfps(selected, filters, strict=False)
+cfps = collection.cfps
+errors = collection.error_messages
+```
+
+| Result member | Contents |
+|---|---|
+| `collection.by_source` | Typed CFP lists grouped by source name. |
+| `collection.cfps` | Typed CFPs flattened in source iteration order. |
+| `collection.errors` | Source exceptions retained in non-strict mode. |
+| `collection.error_messages` | Serializable error text for reports. |
+
+Use `CFPFilters.current(today, cutoff)` for the normal source scope.
+Use `CFPFilters.all(today)` for broad historical collection.
+Strict mode raises the first source error.
+Non-strict mode retains successful sources and records failures.
+
+The writer and reconciler also accept typed CFPs.
+Standalone commands call the same source classes and pass their results to `emit_cfps`.
+No source-facing API accepts normalized source-row dictionaries.
+
+See [`source-api-design.md`](source-api-design.md) for the design and Mermaid diagrams.
+See `../src/dummy_source.py` for an unregistered example source.
+See [`../INSTRUCTIONS.md`](../INSTRUCTIONS.md) › **Reuse the CFP source API** for single-source usage.
+
 ## Development
 
 Run the tests:
@@ -382,11 +426,14 @@ of the downloaded data. Any change under `src/` must keep the suite passing.
 | Path | Contents |
 |---|---|
 | `src/process-all.py` | The refresh entry point. |
-| `src/sources.py` | Source registry, priority, and run context. |
+| `src/cfp.py` | Typed CFP model, filters, and date handling. |
+| `src/source_api.py` | Source protocol, runtime context, collection, and coordinator. |
+| `src/sources.py` | Source registry, priorities, and source construction. |
+| `src/dummy_source.py` | Unregistered example of the source class contract. |
 | `src/reconcile.py` | Chooses owners, revision renames, and duplicate merges before writes. |
-| `src/cfp_writer.py` | Writes and refreshes one note per CFP. |
+| `src/cfp_writer.py` | Writes and refreshes one note per typed CFP. |
 | `src/http_cache.py` | Online-first HTTP cache with offline fallback. |
-| `src/process-*.py` | One adapter per source. |
+| `src/process-*.py` | One source class and standalone CLI per registered source. |
 | `src/check-links.py` | URL checker for note directories. |
 | `src/prestige.py`, `src/apply-prestige.py` | Ranking table parser and stamper. |
 | `data/`, `archived/` | Symlinks into the Obsidian vault. |
@@ -398,17 +445,22 @@ of the downloaded data. Any change under `src/` must keep the suite passing.
 
 ### Add a source
 
-1. Write an adapter with `collect_rows(...)` that returns row dicts.
-2. Register it in `SOURCE_SPECS` in `src/sources.py` with a name, a script, and a priority.
-3. Add the name to `INPUT_SOURCES` in `src/config.py`.
-4. Add a parser test with a real fixture slice.
-5. Add a page under `docs/sources/` and a row in `docs/sources/README.md`.
+1. Write one source class with `name` and `get_cfps(filters)`.
+2. Accept `SourceContext` in the constructor and return `CFP` objects directly.
+3. Register the class in `SOURCE_SPECS` with a script and priority.
+4. Add the name to `INPUT_SOURCES` when the refresh needs it.
+5. Add parser fixtures and the common source contract tests.
+6. Add a page under `docs/sources/` and a row in `docs/sources/README.md`.
+7. Do not add coordinator branches or normalized source-row conversion.
+
+Start with `src/dummy_source.py` and [`source-api-design.md`](source-api-design.md).
 
 ## Other documents
 
 | Document | Contents |
 |---|---|
 | [`../README.md`](../README.md) | Setup and first refresh. |
+| [`source-api-design.md`](source-api-design.md) | Current typed source architecture and Mermaid diagrams. |
 | [`docs/sources/README.md`](sources/README.md) | Source index, status, and attribution. |
 | [`sources/`](sources/) | One note per source, with fields and traps. |
 | [`spec.md`](spec.md) | Historical specification from 2026-11-09. Not current behavior. |
