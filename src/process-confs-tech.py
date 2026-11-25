@@ -9,7 +9,9 @@ import sys
 import urllib.error
 from pathlib import Path
 
+from cfp import CFP, CFPFilters, cfps_from_rows
 from http_cache import fetch_json
+from source_api import SourceContext
 from source_filters import confs_tech_topics, ignored_topics
 
 GITHUB_API = "https://api.github.com/repos/tech-conferences/conference-data/contents/conferences"
@@ -180,6 +182,25 @@ def collect_rows(
                     }
                 )
     return rows
+
+
+class ConfsTechSource:
+    name = "confs.tech"
+
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+
+    def get_cfps(self, filters: CFPFilters) -> list[CFP]:
+        cutoff = filters.close_on_or_after or _dt.date.min
+        today = filters.as_of
+        rows = collect_rows(
+            cutoff,
+            today,
+            self.context.cache,
+            offline=self.context.offline,
+            apply_filters=filters.apply_source_filters,
+        )
+        return cfps_from_rows(rows, source=self.name, filters=filters)
 
 
 DISCOVERED_TOPICS_PATH = Path(__file__).resolve().with_name("discovered-topics.txt")

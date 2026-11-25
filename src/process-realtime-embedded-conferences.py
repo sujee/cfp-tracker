@@ -2,12 +2,15 @@
 """Collect robotics deadlines from the automaticDai conference listing."""
 from __future__ import annotations
 
+import datetime
 import re
 import sys
 from pathlib import Path
 
+from cfp import CFP, CFPFilters, cfps_from_rows
 from http_cache import fetch_json
 from listing_source import conference_start_date, iso_prefix, run_main, with_domain_topics
+from source_api import SourceContext
 from source_filters import ignored_topics
 
 SOURCE = "realtime-embedded-conferences"
@@ -108,6 +111,23 @@ def collect_rows(
         rows.append(row)
     rows.sort(key=lambda row: (row["cfp_close"], row["name"].casefold()))
     return rows
+
+
+class RealtimeEmbeddedConferencesSource:
+    name = SOURCE
+
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+
+    def get_cfps(self, filters: CFPFilters) -> list[CFP]:
+        rows = collect_rows(
+            filters.close_on_or_after or datetime.date.min,
+            filters.as_of,
+            self.context.cache,
+            self.context.offline,
+            apply_filters=filters.apply_source_filters,
+        )
+        return cfps_from_rows(rows, source=self.name, filters=filters)
 
 
 def main() -> int:

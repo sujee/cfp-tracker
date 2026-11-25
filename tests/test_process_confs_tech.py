@@ -28,6 +28,8 @@ FIX = ROOT / "tests" / "fixtures" / "confs-tech"
 sys.path.insert(0, str(ROOT / "src"))
 
 import config
+from cfp import CFP, CFPFilters
+from source_api import SourceContext
 
 
 def load_module(path: Path, name: str):
@@ -373,6 +375,65 @@ class TestWriteDiscoveredTopics(unittest.TestCase):
 
     def test_discovered_topics_write_is_opt_in(self) -> None:
         self.run_main(["--write-discovered-topics"]).assert_called_once()
+
+
+class TestConfsTechSource(unittest.TestCase):
+    def test_get_cfps_adapts_rows_and_forwards_context_and_filters(self) -> None:
+        row = {
+            "name": "Webdevcon",
+            "event_date": "2027-03-16",
+            "location": "Amsterdam, Netherlands",
+            "country": "Netherlands",
+            "cfp_close": "2026-12-18",
+            "topics": ["python"],
+            "event_url": "https://webdevcon.nl",
+            "cfp_url": "https://sessionize.com/dawn-conferences-2027",
+            "source": "confs.tech",
+        }
+        excluded = {
+            **row,
+            "name": "Excluded Web Conf",
+            "topics": ["excluded"],
+            "cfp_url": "https://sessionize.com/excluded-web-conf",
+        }
+        context = SourceContext(
+            cache=Path("cache/confs-tech"),
+            input_dir=Path("input"),
+            offline=True,
+        )
+        filters = CFPFilters(
+            as_of=TODAY,
+            close_on_or_after=CUTOFF,
+            excluded_topics=frozenset({"excluded"}),
+            apply_source_filters=True,
+        )
+        source = pct.ConfsTechSource(context)
+
+        with mock.patch.object(
+            pct, "collect_rows", return_value=[row, excluded]
+        ) as collect:
+            cfps = source.get_cfps(filters)
+
+        self.assertIs(source.context, context)
+        collect.assert_called_once_with(
+            CUTOFF,
+            TODAY,
+            context.cache,
+            offline=True,
+            apply_filters=True,
+        )
+        self.assertEqual(len(cfps), 1)
+        self.assertIsInstance(cfps[0], CFP)
+        cfp = cfps[0]
+        self.assertEqual(cfp.name, row["name"])
+        self.assertEqual(cfp.source, "confs.tech")
+        self.assertEqual(cfp.event_date, datetime.date(2027, 3, 16))
+        self.assertEqual(cfp.cfp_close, datetime.date(2026, 12, 18))
+        self.assertEqual(cfp.location, row["location"])
+        self.assertEqual(cfp.country, row["country"])
+        self.assertEqual(cfp.topics, ("python",))
+        self.assertEqual(cfp.event_url, row["event_url"])
+        self.assertEqual(cfp.cfp_url, row["cfp_url"])
 
 
 if __name__ == "__main__":

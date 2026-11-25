@@ -10,6 +10,7 @@ Offline. ``tests/fixtures/manual/input.sample.md`` is a copy of the real
 """
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import os
 import shutil
@@ -36,7 +37,9 @@ def load_module(path: Path, name: str):
 pmi = load_module(ROOT / "src" / "process-manual-input.py", "pmi")
 import cfp_writer as writer  # noqa: E402
 import config  # noqa: E402
+from cfp import CFPFilters  # noqa: E402
 from reconcile import reconcile_rows  # noqa: E402
+from source_api import SourceContext  # noqa: E402
 
 SAMPLE = (FIX / "input.sample.md").read_text(encoding="utf-8")
 
@@ -351,6 +354,46 @@ class TestCollectRows(unittest.TestCase):
         missing = self.input_dir / "missing"
         with self.assertRaisesRegex(FileNotFoundError, "input directory not found"):
             pmi.collect_rows(missing)
+
+
+class TestManualInputSource(unittest.TestCase):
+    def test_get_cfps_forwards_context_and_returns_typed_cfps(self) -> None:
+        context = SourceContext(
+            cache=Path("cache"), input_dir=Path("input"), offline=True
+        )
+        source = pmi.ManualInputSource(context)
+        filters = CFPFilters(
+            as_of=datetime.date(2026, 11, 24), apply_source_filters=True
+        )
+        rows = [{"name": "Manual Conf", "cfp_close": "2026-12-01"}]
+
+        with mock.patch.object(pmi, "collect_rows", return_value=rows) as collect_rows:
+            cfps = source.get_cfps(filters)
+
+        self.assertEqual(source.name, "manual")
+        self.assertIs(source.context, context)
+        collect_rows.assert_called_once_with(
+            context.input_dir,
+            cache=context.cache,
+            today=filters.as_of,
+            offline=True,
+            apply_filters=True,
+        )
+        self.assertEqual(len(cfps), 1)
+        self.assertEqual(cfps[0].name, "Manual Conf")
+        self.assertEqual(cfps[0].source, "manual")
+        self.assertEqual(cfps[0].cfp_close, datetime.date(2026, 12, 1))
+
+    def test_current_filters_keep_manual_table_close_before_cutoff(self) -> None:
+        source = pmi.ManualInputSource(SourceContext(Path("cache"), Path("input")))
+        filters = CFPFilters.current(
+            datetime.date(2026, 11, 24), datetime.date(2026, 11, 1)
+        )
+        rows = [{"name": "Active manual CFP", "cfp_close": "2026-01-01"}]
+        with mock.patch.object(pmi, "collect_rows", return_value=rows):
+            cfps = source.get_cfps(filters)
+        self.assertEqual(len(cfps), 1)
+        self.assertEqual(cfps[0].cfp_close, datetime.date(2026, 1, 1))
 
 
 class TestWatchlistEndToEnd(unittest.TestCase):

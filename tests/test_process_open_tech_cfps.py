@@ -20,6 +20,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import cfp_writer as cw
 import config
+from cfp import CFP, CFPFilters
+from source_api import SourceContext
 
 
 def load_module(path: Path, name: str):
@@ -272,6 +274,53 @@ class TestCollectRows(OpenTechTestCase):
     def test_malformed_feed_fails_instead_of_silently_importing_nothing(self) -> None:
         with self.assertRaisesRegex(ValueError, "cfps list"):
             self.collect(open_data=[])
+
+
+class TestOpenTechCfpsSource(unittest.TestCase):
+    def setUp(self) -> None:
+        self.today = datetime.date(2026, 11, 12)
+        self.context = SourceContext(
+            cache=Path("cache"), input_dir=Path("input"), offline=True
+        )
+        self.source = potc.OpenTechCfpsSource(self.context)
+
+    def test_get_cfps_forwards_arguments_and_returns_typed_results(self) -> None:
+        filters = CFPFilters(
+            as_of=self.today, close_on_or_after=CUTOFF, apply_source_filters=True
+        )
+        rows = [{
+            "name": "Typed Conference",
+            "event_date": "2027-01-10",
+            "cfp_close": "2026-12-01",
+            "cfp_url": "https://example.test/cfp",
+        }]
+        with mock.patch.object(potc, "collect_rows", return_value=rows) as collect:
+            result = self.source.get_cfps(filters)
+
+        self.assertIs(self.source.context, self.context)
+        collect.assert_called_once_with(
+            CUTOFF,
+            self.context.cache,
+            offline=True,
+            apply_filters=True,
+        )
+        self.assertEqual(len(result), 1)
+        self.assertIsInstance(result[0], CFP)
+        self.assertEqual(result[0].name, "Typed Conference")
+        self.assertEqual(result[0].source, "open-tech-cfps")
+        self.assertEqual(result[0].cfp_close, datetime.date(2026, 12, 1))
+
+    def test_get_cfps_defaults_to_the_minimum_cutoff(self) -> None:
+        filters = CFPFilters(as_of=self.today)
+        with mock.patch.object(potc, "collect_rows", return_value=[]) as collect:
+            self.assertEqual(self.source.get_cfps(filters), [])
+
+        collect.assert_called_once_with(
+            datetime.date.min,
+            self.context.cache,
+            offline=True,
+            apply_filters=False,
+        )
 
 
 class TestMain(OpenTechTestCase):

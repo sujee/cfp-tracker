@@ -112,9 +112,12 @@ Everything an agent needs is here, deliberately:
 - `src/discovered-topics.txt` — reference-only confs.tech topics. Write it explicitly with
   `--write-discovered-topics`. Normal refreshes leave it unchanged.
 - `src/process-all.py` — collects enabled sources before note writes, reconciles notes, then archives.
-- `src/sources.py` — the source registry and shared run context.
+- `src/cfp.py` — the immutable `CFP` model, explicit `CFPFilters`, common filtering, and legacy row conversion.
+- `src/source_api.py` — the `CFPSource` protocol, `SourceContext`, typed `CFPCollection`, and common `get_cfps` coordinator.
+- `src/sources.py` — the source registry and class factory, plus legacy collection wrappers.
+- `src/dummy_source.py` — an unregistered static source that demonstrates the class contract.
 - `src/reconcile.py` — resolves current ownership through pure `select_current_groups`, plus existing note paths and duplicate merges.
-- `src/source_filters.py` — shares consumer-owned topic and confs.tech category filters across adapters.
+- `src/source_filters.py` — shares configured topic and confs.tech category filters with legacy parser wrappers.
 - `src/recording-finder/` — reuses broad CFP collection and pure current-row selection to discover verified recordings.
 - `src/http_cache.py` — the online-first HTTP cache, atomic writes, and offline behavior.
 - `src/process-developer-events.py` — developers.events fetcher (was `src/build-open-cfps.py`; that name remains as a shim).
@@ -261,10 +264,12 @@ don't carry them are rendered exactly as before (no empty line).
 
 ## Output and reconciliation
 
-The retired aggregate report no longer belongs to the refresh path. Every adapter produces note
-rows. `sources.py` supplies one source registry and run context. `reconcile.py` selects current
-winners before any note writes. Standalone adapter commands use the same reconciler through
-`cfp_writer.emit_rows`. They produce live and merged-duplicate manifests for external archive runs.
+The retired aggregate report no longer belongs to the refresh path. Every adapter produces typed
+CFPs through its source class. Legacy wrappers serialize them to note rows. `sources.py` supplies
+the source registry and class factory. `source_api.py` supplies the runtime context and coordinator.
+`reconcile.py` selects current winners before any note writes. Standalone adapter commands use the
+same reconciler through `cfp_writer.emit_rows`.
+They produce live and merged-duplicate manifests for external archive runs.
 External callers must pass both manifest types and protect other paused sources explicitly.
 
 ## Pitfalls
@@ -466,7 +471,22 @@ External callers must pass both manifest types and protect other paused sources 
   callers that still use it directly. Adapter commands use `emit_rows` instead. The full pipeline
   uses structured reconciliation results, not manifests or child-process summary parsing.
   Skipped results appear under `unchanged` in summaries, so `found` still counts collected rows.
-- **The CFP-list API supports consumers other than the note pipeline.** `collect_cfps(context)` reads all 11 registered sources by default. `apply_filters=True` preserves the normal source scope, cutoffs, and configured exclusions. Set it to `False` for every structurally valid row available to each parser. Broad mode also bypasses source-intrinsic currentness and domain scope. It retains CFP evidence, required identifiers, and source deduplication. Non-strict collection preserves successful rows and records source errors. Strict mode preserves the note pipeline's all-or-nothing collection contract.
+- **Each source implements one class.** The class has a `name` and `get_cfps(filters) -> list[CFP]`.
+  `SourceContext` supplies cache, input, and offline dependencies at construction.
+- **The `CFP` model is immutable.** Dates use `datetime.date`, and list values use tuples.
+  Unknown dates are `None`. The legacy row serializer retains unparseable source text.
+  Note-owned state does not belong in `CFP`.
+- **The common coordinator accepts source objects.** `source_api.get_cfps(sources, filters)` supports strict and non-strict errors.
+  `CFPCollection.by_source` and `.cfps` expose typed results.
+  Errors retain exception objects. `.error_messages` provides report-safe strings.
+- **Filters are explicit.** `CFPFilters.current` preserves the normal source scope and cutoff.
+  Native current filters own cutoff behavior. Manual table rows retain their no-cutoff exception.
+  `CFPFilters.all` bypasses cutoffs, configured exclusions, categories, and hard-coded source scopes.
+  Broad mode retains parser validation, CFP evidence, required identifiers, and source deduplication.
+- **Registration has no source-specific dispatch.** `sources.create_source` uses the class named in each `SOURCE_SPECS` entry.
+  Add one class, one registry entry, fixtures, and common contract tests for each new source.
+- **Legacy collection remains available.** `collect_cfps(context)` reads all 11 sources by default.
+  `collect_source`, `collect_all`, `CFPCollection.rows_by_source`, and `.rows` emit legacy dictionaries.
 - **Current-row selection is a pure shared operation.** `select_current_groups(rows_by_source)` applies the same path priority and CFP URL/name compatibility rules as note reconciliation. It does not read notes, apply event filters, or write files. Recording Finder uses it instead of duplicating reconciliation logic.
 - **Recording additions describe their actual edition.** The finder skips a conference series with an existing recording before any website or YouTube research. A current CFP without a recording can discover an earlier playlist. The importer resolves that playlist to its actual agenda event and updates only that exact `METADATA.csv` event ID. It rejects later recording editions and explicit regional mismatches. It requires official ownership evidence, conference and edition agreement, non-promotional content, clear agenda identity, and a publication date on or after the event date. Search results need separate ownership approval. Automatic failures stay in the review queue. They do not prove that recordings are absent.
 - **Never build frontmatter by hand-stringing values.** Use `cfp_writer`'s helpers; an

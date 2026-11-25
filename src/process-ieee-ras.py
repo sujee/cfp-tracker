@@ -7,8 +7,10 @@ import re
 import sys
 from pathlib import Path
 
+from cfp import CFP, CFPFilters, cfps_from_rows
 from http_cache import fetch_text
 from listing_source import run_main, with_domain_topics
+from source_api import SourceContext
 from source_filters import ignored_topics
 
 SOURCE = "ieee-ras"
@@ -113,6 +115,23 @@ def collect_rows(
         rows.append(row)
     rows.sort(key=lambda row: (row["cfp_close"], row["name"].casefold()))
     return rows
+
+
+class IeeeRasSource:
+    name = SOURCE
+
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+
+    def get_cfps(self, filters: CFPFilters) -> list[CFP]:
+        rows = collect_rows(
+            filters.close_on_or_after or datetime.date.min,
+            filters.as_of,
+            self.context.cache,
+            self.context.offline,
+            apply_filters=filters.apply_source_filters,
+        )
+        return cfps_from_rows(rows, source=self.name, filters=filters)
 
 
 def main() -> int:

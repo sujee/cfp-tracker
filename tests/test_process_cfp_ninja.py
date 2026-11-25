@@ -29,6 +29,8 @@ FIX = ROOT / "tests" / "fixtures" / "cfp-ninja"
 sys.path.insert(0, str(ROOT / "src"))
 
 import config
+from cfp import CFP, CFPFilters
+from source_api import SourceContext
 
 
 def load_module(path: Path, name: str):
@@ -246,6 +248,67 @@ class TestBenefitsOf(unittest.TestCase):
             pcn.benefits_of({"hotel_covered": True, "honorarium_provided": True}),
             ["hotel", "honorarium"],
         )
+
+
+class TestCfpNinjaSource(unittest.TestCase):
+    def test_get_cfps_adapts_rows_and_forwards_context_and_filters(self) -> None:
+        row = {
+            "name": "Benefits Conf 2027",
+            "event_date": "2027-05-01",
+            "location": "Lisbon",
+            "country": "Portugal",
+            "cfp_close": "2027-01-15",
+            "topics": ["python", "ai"],
+            "event_url": "https://benefits.example/",
+            "cfp_url": "https://cfp.ninja/e/benefits-conf-2027",
+            "benefits": ["travel", "hotel", "honorarium"],
+            "source": "cfp.ninja",
+        }
+        excluded = {
+            **row,
+            "name": "Excluded Conf 2027",
+            "topics": ["excluded"],
+            "cfp_url": "https://cfp.ninja/e/excluded-conf-2027",
+        }
+        context = SourceContext(
+            cache=Path("cache/cfp-ninja"),
+            input_dir=Path("input"),
+            offline=True,
+        )
+        filters = CFPFilters(
+            as_of=TODAY,
+            close_on_or_after=CUTOFF,
+            excluded_topics=frozenset({"excluded"}),
+            apply_source_filters=True,
+        )
+        source = pcn.CfpNinjaSource(context)
+
+        with mock.patch.object(
+            pcn, "collect_rows", return_value=[row, excluded]
+        ) as collect:
+            cfps = source.get_cfps(filters)
+
+        self.assertIs(source.context, context)
+        collect.assert_called_once_with(
+            CUTOFF,
+            TODAY,
+            context.cache,
+            offline=True,
+            apply_filters=True,
+        )
+        self.assertEqual(len(cfps), 1)
+        self.assertIsInstance(cfps[0], CFP)
+        cfp = cfps[0]
+        self.assertEqual(cfp.name, row["name"])
+        self.assertEqual(cfp.source, "cfp.ninja")
+        self.assertEqual(cfp.event_date, datetime.date(2027, 5, 1))
+        self.assertEqual(cfp.cfp_close, datetime.date(2027, 1, 15))
+        self.assertEqual(cfp.location, row["location"])
+        self.assertEqual(cfp.country, row["country"])
+        self.assertEqual(cfp.topics, ("python", "ai"))
+        self.assertEqual(cfp.benefits, ("travel", "hotel", "honorarium"))
+        self.assertEqual(cfp.event_url, row["event_url"])
+        self.assertEqual(cfp.cfp_url, row["cfp_url"])
 
 
 if __name__ == "__main__":

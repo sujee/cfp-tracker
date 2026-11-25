@@ -290,6 +290,9 @@ Run the tests:
 uv run python -m unittest discover -s tests -v
 ```
 
+Each CFP source implements a common class API.
+See `INSTRUCTIONS.md` › **Reuse the CFP source API** for the CFP model and source registration.
+
 Project details:
 
 - [`docs/README.md`](docs/README.md): pipeline, note format, configuration, and commands.

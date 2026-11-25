@@ -18,6 +18,8 @@ FIXTURES = ROOT / "tests" / "fixtures" / "listings"
 sys.path.insert(0, str(ROOT / "src"))
 
 import config
+from cfp import CFP, CFPFilters
+from source_api import SourceContext
 
 ADAPTERS = (
     "process-agentconfs.py",
@@ -259,6 +261,56 @@ class TestStructuredListings(unittest.TestCase):
         self.assertIn("robotics", frontmatter["topics"])
         self.assertIn("physical.ai", frontmatter["topics"])
         self.assertEqual(yaml.safe_load(manifest.read_text(encoding="utf-8")), [notes[0].relative_to(out).as_posix()])
+
+
+class TestAgentConfsSource(unittest.TestCase):
+    def setUp(self) -> None:
+        self.module = load_adapter("process-agentconfs.py")
+        self.context = SourceContext(
+            cache=Path("cache"), input_dir=Path("input"), offline=True
+        )
+        self.source = self.module.AgentConfsSource(self.context)
+
+    def test_get_cfps_forwards_arguments_and_returns_typed_results(self) -> None:
+        cutoff = datetime.date(2026, 11, 1)
+        filters = CFPFilters(
+            as_of=TODAY, close_on_or_after=cutoff, apply_source_filters=True
+        )
+        rows = [{
+            "name": "Typed Robotics Summit",
+            "event_date": "2027-01-10",
+            "cfp_close": "2026-12-01",
+            "cfp_url": "https://example.test/cfp",
+        }]
+        with mock.patch.object(self.module, "collect_rows", return_value=rows) as collect:
+            result = self.source.get_cfps(filters)
+
+        self.assertIs(self.source.context, self.context)
+        collect.assert_called_once_with(
+            cutoff,
+            TODAY,
+            self.context.cache,
+            offline=True,
+            apply_filters=True,
+        )
+        self.assertEqual(len(result), 1)
+        self.assertIsInstance(result[0], CFP)
+        self.assertEqual(result[0].name, "Typed Robotics Summit")
+        self.assertEqual(result[0].source, "agentconfs")
+        self.assertEqual(result[0].cfp_close, datetime.date(2026, 12, 1))
+
+    def test_get_cfps_defaults_to_the_minimum_cutoff(self) -> None:
+        filters = CFPFilters(as_of=TODAY)
+        with mock.patch.object(self.module, "collect_rows", return_value=[]) as collect:
+            self.assertEqual(self.source.get_cfps(filters), [])
+
+        collect.assert_called_once_with(
+            datetime.date.min,
+            TODAY,
+            self.context.cache,
+            offline=True,
+            apply_filters=False,
+        )
 
 
 if __name__ == "__main__":

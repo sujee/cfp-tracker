@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for canonical source metadata and shared collection context."""
+"""Tests for source metadata and legacy collection compatibility."""
 from __future__ import annotations
 
 import datetime
@@ -12,6 +12,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from cfp import CFP, CFPFilters
+from source_api import SourceContext
 import cfp_writer
 import sources
 
@@ -45,65 +47,47 @@ class SourceRegistryTest(unittest.TestCase):
             datetime.date(2026, 11, 5),
         )
 
-    def test_network_adapter_receives_common_context(self) -> None:
-        module = mock.Mock()
-        module.collect_rows.return_value = [{"name": "Example"}]
-        with mock.patch.object(sources, "load_source", return_value=module):
+    def test_run_context_separates_runtime_dependencies(self) -> None:
+        source_context = self.context.source_context()
+        self.assertEqual(source_context.cache, self.context.cache)
+        self.assertEqual(source_context.input_dir, self.context.input_dir)
+        self.assertTrue(source_context.offline)
+
+    def test_current_and_broad_filter_translation(self) -> None:
+        current = sources.filters_for(self.context)
+        self.assertEqual(current.as_of, self.context.today)
+        self.assertEqual(current.close_on_or_after, self.context.cutoff)
+        self.assertTrue(current.apply_source_filters)
+        self.assertFalse(current.include_closed)
+        broad = sources.filters_for(self.context, apply_filters=False)
+        self.assertFalse(broad.apply_source_filters)
+        self.assertTrue(broad.include_closed)
+        self.assertIsNone(broad.close_on_or_after)
+
+    def test_collect_source_uses_typed_contract_and_returns_legacy_rows(self) -> None:
+        source = mock.Mock()
+        source.get_cfps.return_value = [
+            CFP(
+                name="Example",
+                source="cfp.ninja",
+                cfp_close=datetime.date(2027, 1, 1),
+            )
+        ]
+        with mock.patch.object(sources, "create_source", return_value=source) as create:
             rows = sources.collect_source("cfp.ninja", self.context)
-        module.collect_rows.assert_called_once_with(
-            self.context.cutoff,
-            self.context.today,
-            self.context.cache,
-            offline=True,
-            apply_filters=True,
-        )
-        self.assertEqual(rows, [{"name": "Example", "source": "cfp.ninja"}])
-
-    def test_developer_adapter_returns_normalized_rows(self) -> None:
-        module = mock.Mock()
-        module.collect_rows.return_value = [{"name": "Example", "source": "developers.events"}]
-        with mock.patch.object(sources, "load_source", return_value=module):
-            rows = sources.collect_source("developers.events", self.context)
-        module.collect_rows.assert_called_once_with(
-            self.context.cutoff, self.context.cache, True, apply_filters=True
-        )
-        self.assertEqual(rows[0]["source"], "developers.events")
-
-    def test_independent_adapters_receive_common_context(self) -> None:
-        for name in sources.LISTING_SOURCES:
-            with self.subTest(source=name):
-                module = mock.Mock()
-                module.collect_rows.return_value = [{"name": name}]
-                with mock.patch.object(sources, "load_source", return_value=module):
-                    rows = sources.collect_source(name, self.context)
-                module.collect_rows.assert_called_once_with(
-                    self.context.cutoff,
-                    self.context.today,
-                    self.context.cache,
-                    offline=True,
-                    apply_filters=True,
-                )
-                self.assertEqual(rows, [{"name": name, "source": name}])
+        create.assert_called_once_with("cfp.ninja", self.context.source_context())
+        filters = source.get_cfps.call_args.args[0]
+        self.assertIsInstance(filters, CFPFilters)
+        self.assertEqual(filters.close_on_or_after, self.context.cutoff)
+        self.assertTrue(filters.apply_source_filters)
+        self.assertEqual(rows[0]["source"], "cfp.ninja")
+        self.assertEqual(rows[0]["cfp_close"], "2027-01-01")
 
     def test_agentconfs_ranks_above_confs_tech(self) -> None:
         self.assertLess(
             sources.SOURCE_PRIORITY["agentconfs"],
             sources.SOURCE_PRIORITY["confs.tech"],
         )
-
-    def test_manual_adapter_receives_input_cache_today_and_offline(self) -> None:
-        module = mock.Mock()
-        module.collect_rows.return_value = [{"name": "Example", "source": "manual"}]
-        with mock.patch.object(sources, "load_source", return_value=module):
-            rows = sources.collect_source("manual", self.context)
-        module.collect_rows.assert_called_once_with(
-            self.context.input_dir,
-            cache=self.context.cache,
-            today=self.context.today,
-            offline=True,
-            apply_filters=True,
-        )
-        self.assertEqual(rows[0]["source"], "manual")
 
 
 if __name__ == "__main__":

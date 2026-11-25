@@ -25,6 +25,8 @@ FIX = ROOT / "tests" / "fixtures" / "python-deadlines"
 sys.path.insert(0, str(ROOT / "src"))
 
 import config
+from cfp import CFP, CFPFilters
+from source_api import SourceContext
 
 
 def load_module(path: Path, name: str):
@@ -123,6 +125,65 @@ class TestCollectRows(unittest.TestCase):
         self.assertNotIn("PyTexas", {row["name"] for row in filtered})
         self.assertIn("PyTexas", {row["name"] for row in unfiltered})
         self.assertEqual(len(unfiltered), len(filtered) + 1)
+
+
+class TestPythonDeadlinesSource(unittest.TestCase):
+    def test_get_cfps_adapts_rows_and_forwards_context_and_filters(self) -> None:
+        row = {
+            "name": "PyTexas",
+            "event_date": "2027-04-16",
+            "location": "Austin, USA",
+            "country": "",
+            "cfp_close": "2026-12-11",
+            "topics": ["py"],
+            "event_url": "https://www.pytexas.org/2027/",
+            "cfp_url": "https://pretalx.com/pytexas-2027/cfp",
+            "source": "python-deadlines",
+        }
+        excluded = {
+            **row,
+            "name": "Excluded Python Conf",
+            "topics": ["excluded"],
+            "cfp_url": "https://pretalx.com/excluded-python-conf/cfp",
+        }
+        context = SourceContext(
+            cache=Path("cache/python-deadlines"),
+            input_dir=Path("input"),
+            offline=True,
+        )
+        filters = CFPFilters(
+            as_of=TODAY,
+            close_on_or_after=CUTOFF,
+            excluded_topics=frozenset({"excluded"}),
+            apply_source_filters=True,
+        )
+        source = ppd.PythonDeadlinesSource(context)
+
+        with mock.patch.object(
+            ppd, "collect_rows", return_value=[row, excluded]
+        ) as collect:
+            cfps = source.get_cfps(filters)
+
+        self.assertIs(source.context, context)
+        collect.assert_called_once_with(
+            CUTOFF,
+            TODAY,
+            context.cache,
+            offline=True,
+            apply_filters=True,
+        )
+        self.assertEqual(len(cfps), 1)
+        self.assertIsInstance(cfps[0], CFP)
+        cfp = cfps[0]
+        self.assertEqual(cfp.name, row["name"])
+        self.assertEqual(cfp.source, "python-deadlines")
+        self.assertEqual(cfp.event_date, datetime.date(2027, 4, 16))
+        self.assertEqual(cfp.cfp_close, datetime.date(2026, 12, 11))
+        self.assertEqual(cfp.location, row["location"])
+        self.assertIsNone(cfp.country)
+        self.assertEqual(cfp.topics, ("py",))
+        self.assertEqual(cfp.event_url, row["event_url"])
+        self.assertEqual(cfp.cfp_url, row["cfp_url"])
 
 
 if __name__ == "__main__":

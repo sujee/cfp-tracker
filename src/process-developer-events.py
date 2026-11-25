@@ -33,7 +33,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cfp import CFP, CFPFilters, cfps_from_rows
 from http_cache import fetch_json as _fetch_cached_json
+from source_api import SourceContext
 from source_filters import ignored_topics
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -133,8 +135,8 @@ def fetch_json(
 # Merge CFP ↔ Event
 # ---------------------------------------------------------------------------
 
-# A row is intentionally a plain dict rather than a dataclass so callers can
-# add the note-level fields before handing it to cfp_writer.
+# Parser rows remain dictionaries for the existing CLI and writer boundary.
+# DevelopersEventsSource converts them to typed CFP objects for API consumers.
 Row = Dict[str, Any]
 
 
@@ -284,6 +286,23 @@ def collect_rows(
             }
         )
     return rows
+
+
+class DevelopersEventsSource:
+    name = "developers.events"
+
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+
+    def get_cfps(self, filters: CFPFilters) -> list[CFP]:
+        cutoff = filters.close_on_or_after or datetime.date.min
+        rows = collect_rows(
+            cutoff,
+            self.context.cache,
+            self.context.offline,
+            apply_filters=filters.apply_source_filters,
+        )
+        return cfps_from_rows(rows, source=self.name, filters=filters)
 
 
 # ---------------------------------------------------------------------------

@@ -18,8 +18,10 @@ from pathlib import Path
 from urllib.parse import unquote
 
 import cfp_writer
+from cfp import CFP, CFPFilters, cfps_from_rows
 from cfp_writer import parse_start_date
 import watchlist
+from source_api import SourceContext
 from source_filters import ignored_topics
 
 # Markdown link in a table cell: ``[text](url)`` (optional title).
@@ -345,6 +347,23 @@ def collect_rows(
         print(f"watchlist: {watch_found} CFP link(s) found, {len(checked) - watch_found} unresolved")
 
     return [_normalize_row(row) for row in rows]
+
+
+class ManualInputSource:
+    name = "manual"
+
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+
+    def get_cfps(self, filters: CFPFilters) -> list[CFP]:
+        rows = collect_rows(
+            self.context.input_dir,
+            cache=self.context.cache,
+            today=filters.as_of,
+            offline=self.context.offline,
+            apply_filters=filters.apply_source_filters,
+        )
+        return cfps_from_rows(rows, source=self.name, filters=filters)
 
 
 def main() -> int:

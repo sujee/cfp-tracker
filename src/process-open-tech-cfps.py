@@ -17,7 +17,9 @@ import re
 import sys
 from pathlib import Path
 
+from cfp import CFP, CFPFilters, cfps_from_rows
 from http_cache import fetch_json
+from source_api import SourceContext
 from source_filters import ignored_topics
 
 API_BASE = "https://1kevgriff.github.io/OpenTechCFPs/api"
@@ -196,6 +198,23 @@ def collect_rows(
 
     rows.sort(key=lambda row: (row["cfp_close"], row["name"].lower(), row["cfp_url"]))
     return rows
+
+
+class OpenTechCfpsSource:
+    name = SOURCE
+
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+
+    def get_cfps(self, filters: CFPFilters) -> list[CFP]:
+        cutoff = filters.close_on_or_after or _dt.date.min
+        rows = collect_rows(
+            cutoff,
+            self.context.cache,
+            offline=self.context.offline,
+            apply_filters=filters.apply_source_filters,
+        )
+        return cfps_from_rows(rows, source=self.name, filters=filters)
 
 
 def main() -> int:

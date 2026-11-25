@@ -2,13 +2,16 @@
 """Collect robotics speaking CFPs from the structured AgentConfs event listing."""
 from __future__ import annotations
 
+import datetime as _dt
 import re
 import sys
 from pathlib import Path
 
+from cfp import CFP, CFPFilters, cfps_from_rows
 from country import normalize_country
 from http_cache import fetch_json
 from listing_source import iso_prefix, run_main, with_domain_topics
+from source_api import SourceContext
 from source_filters import ignored_topics
 
 SOURCE = "agentconfs"
@@ -129,6 +132,24 @@ def collect_rows(
         rows.append(row)
     rows.sort(key=lambda row: (row["cfp_close"], row["name"].casefold()))
     return rows
+
+
+class AgentConfsSource:
+    name = SOURCE
+
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+
+    def get_cfps(self, filters: CFPFilters) -> list[CFP]:
+        cutoff = filters.close_on_or_after or _dt.date.min
+        rows = collect_rows(
+            cutoff,
+            filters.as_of,
+            self.context.cache,
+            offline=self.context.offline,
+            apply_filters=filters.apply_source_filters,
+        )
+        return cfps_from_rows(rows, source=self.name, filters=filters)
 
 
 def main() -> int:

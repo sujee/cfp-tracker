@@ -91,8 +91,9 @@ An approval never bypasses those checks.
 
 ## Shared source API
 
-Both consumers use `src/sources.py`.
+Both consumers use the source classes registered in `src/sources.py`.
 They do not invoke source adapter CLIs.
+Recording Finder currently uses the compatibility wrapper:
 
 ```python
 from sources import RunContext, collect_cfps
@@ -104,7 +105,10 @@ collection = collect_cfps(
 )
 ```
 
-`collection.rows_by_source` contains normalized CFP rows.
-`collection.rows` returns the rows in source-registry order.
-`collection.errors` identifies failed sources in non-strict mode.
+`collection.by_source` contains typed `CFP` objects.
+`collection.cfps` flattens those objects in source iteration order.
+`collection.rows_by_source` converts them for the existing reconciler and reports.
+`collection.errors` contains source exceptions in non-strict mode.
+`collection.error_messages` provides serializable error text.
 CFP Tracker uses strict mode with its normal filters.
+New consumers should use the class API described in `INSTRUCTIONS.md` › **Reuse the CFP source API**.

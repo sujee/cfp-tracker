@@ -11,7 +11,9 @@ from pathlib import Path
 
 import yaml
 
+from cfp import CFP, CFPFilters, cfps_from_rows
 from http_cache import fetch_text
+from source_api import SourceContext
 from source_filters import ignored_topics
 
 YAML_URL = "https://raw.githubusercontent.com/jesperdramsch/python-deadlines/main/_data/conferences.yml"
@@ -121,6 +123,25 @@ def collect_rows(
             }
         )
     return rows
+
+
+class PythonDeadlinesSource:
+    name = "python-deadlines"
+
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+
+    def get_cfps(self, filters: CFPFilters) -> list[CFP]:
+        cutoff = filters.close_on_or_after or _dt.date.min
+        today = filters.as_of
+        rows = collect_rows(
+            cutoff,
+            today,
+            self.context.cache,
+            offline=self.context.offline,
+            apply_filters=filters.apply_source_filters,
+        )
+        return cfps_from_rows(rows, source=self.name, filters=filters)
 
 
 def main() -> int:

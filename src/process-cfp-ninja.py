@@ -31,7 +31,9 @@ PER_PAGE = 100
 CFP_PAGE = "https://cfp.ninja/e"  # public submission page: /e/<slug>
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cfp import CFP, CFPFilters, cfps_from_rows
 from http_cache import fetch_json
+from source_api import SourceContext
 from source_filters import ignored_topics
 
 
@@ -168,6 +170,25 @@ def collect_rows(
 
     rows.sort(key=lambda r: (r["cfp_close"], r["name"].lower()))
     return rows
+
+
+class CfpNinjaSource:
+    name = "cfp.ninja"
+
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+
+    def get_cfps(self, filters: CFPFilters) -> list[CFP]:
+        cutoff = filters.close_on_or_after or _dt.date.min
+        today = filters.as_of
+        rows = collect_rows(
+            cutoff,
+            today,
+            self.context.cache,
+            offline=self.context.offline,
+            apply_filters=filters.apply_source_filters,
+        )
+        return cfps_from_rows(rows, source=self.name, filters=filters)
 
 
 def main() -> int:

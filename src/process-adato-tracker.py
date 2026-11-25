@@ -29,7 +29,9 @@ import sys
 from html.parser import HTMLParser
 from pathlib import Path
 
+from cfp import CFP, CFPFilters, cfps_from_rows
 from http_cache import fetch_text
+from source_api import SourceContext
 from source_filters import ignored_topics
 
 PAGE_URL = "https://adatosystems.com/cfp-tracker/"
@@ -223,6 +225,24 @@ def collect_rows(
 
     rows.sort(key=lambda r: (r["cfp_close"], r["name"].lower()))
     return rows
+
+
+class AdatoTrackerSource:
+    name = "adato-tracker"
+
+    def __init__(self, context: SourceContext) -> None:
+        self.context = context
+
+    def get_cfps(self, filters: CFPFilters) -> list[CFP]:
+        cutoff = filters.close_on_or_after or _dt.date.min
+        rows = collect_rows(
+            cutoff,
+            filters.as_of,
+            self.context.cache,
+            offline=self.context.offline,
+            apply_filters=filters.apply_source_filters,
+        )
+        return cfps_from_rows(rows, source=self.name, filters=filters)
 
 
 def main() -> int:

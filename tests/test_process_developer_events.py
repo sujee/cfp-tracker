@@ -29,6 +29,8 @@ FIX = ROOT / "tests" / "fixtures" / "developers-events"
 sys.path.insert(0, str(ROOT / "src"))
 
 import config
+from cfp import CFP, CFPFilters
+from source_api import SourceContext
 
 
 def load_module(path: Path, name: str):
@@ -45,6 +47,7 @@ CFPS = json.loads((FIX / "all-cfps.sample.json").read_text(encoding="utf-8"))
 EVENTS = json.loads((FIX / "all-events.sample.json").read_text(encoding="utf-8"))
 
 CUTOFF = datetime.date(2026, 10, 1)
+TODAY = datetime.date(2026, 11, 2)
 EXPECTED = {
     "Dutch AI Conference",                        # 2026-12-18
     "DevFest 2026",                               # 2026-11-06
@@ -229,6 +232,63 @@ class TestHelpers(unittest.TestCase):
             "--focus-tags", "ai", "--no-focus", "--no-frontmatter", "--no-backup"
         ])
         self.assertEqual(args.months_back, 1)
+
+
+class TestDevelopersEventsSource(unittest.TestCase):
+    def test_get_cfps_adapts_rows_and_forwards_context_and_filters(self) -> None:
+        row = {
+            "name": "Dutch AI Conference",
+            "event_date": "2027-03-16",
+            "location": "Amsterdam (Netherlands)",
+            "country": "Netherlands",
+            "cfp_close": "2026-12-18",
+            "topics": ["ai", "data", "ml"],
+            "languages": ["english"],
+            "event_url": "https://dutchaiconference.com/",
+            "cfp_url": "https://sessionize.com/dawn-conferences-2027/",
+            "source": "developers.events",
+        }
+        excluded = {
+            **row,
+            "name": "Excluded Conference",
+            "topics": ["excluded"],
+            "cfp_url": "https://sessionize.com/excluded-conference/",
+        }
+        context = SourceContext(
+            cache=Path("cache/developers-events"),
+            input_dir=Path("input"),
+            offline=True,
+        )
+        filters = CFPFilters(
+            as_of=TODAY,
+            close_on_or_after=CUTOFF,
+            excluded_topics=frozenset({"excluded"}),
+            apply_source_filters=True,
+        )
+        source = pde.DevelopersEventsSource(context)
+
+        with mock.patch.object(
+            pde, "collect_rows", return_value=[row, excluded]
+        ) as collect:
+            cfps = source.get_cfps(filters)
+
+        self.assertIs(source.context, context)
+        collect.assert_called_once_with(
+            CUTOFF, context.cache, True, apply_filters=True
+        )
+        self.assertEqual(len(cfps), 1)
+        self.assertIsInstance(cfps[0], CFP)
+        cfp = cfps[0]
+        self.assertEqual(cfp.name, row["name"])
+        self.assertEqual(cfp.source, "developers.events")
+        self.assertEqual(cfp.event_date, datetime.date(2027, 3, 16))
+        self.assertEqual(cfp.cfp_close, datetime.date(2026, 12, 18))
+        self.assertEqual(cfp.location, row["location"])
+        self.assertEqual(cfp.country, row["country"])
+        self.assertEqual(cfp.topics, ("ai", "data", "ml"))
+        self.assertEqual(cfp.languages, ("english",))
+        self.assertEqual(cfp.event_url, row["event_url"])
+        self.assertEqual(cfp.cfp_url, row["cfp_url"])
 
 
 if __name__ == "__main__":

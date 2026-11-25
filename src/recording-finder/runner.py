@@ -261,7 +261,7 @@ def write_reports(
                 "generated": today.isoformat(),
                 "agenda_repo": str(agenda_repo),
                 "sweep_complete": sweep_complete,
-                "collection_errors": collection.errors,
+                "collection_errors": collection.error_messages,
                 "results": results,
             },
             ensure_ascii=False,
