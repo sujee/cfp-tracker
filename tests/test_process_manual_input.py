@@ -35,6 +35,7 @@ def load_module(path: Path, name: str):
 
 pmi = load_module(ROOT / "src" / "process-manual-input.py", "pmi")
 import cfp_writer as writer  # noqa: E402
+import config  # noqa: E402
 from reconcile import reconcile_rows  # noqa: E402
 
 SAMPLE = (FIX / "input.sample.md").read_text(encoding="utf-8")
@@ -254,6 +255,16 @@ class TestCollectRows(unittest.TestCase):
         self.assertEqual(rows[0]["source"], "manual")
         self.assertEqual(rows[0]["country"], "")
 
+    def test_collection_can_bypass_configured_topic_filters(self) -> None:
+        (self.input_dir / "manual.md").write_text(SAMPLE, encoding="utf-8")
+        with mock.patch.object(config, "IGNORE_TOPICS", ["qcon"]):
+            filtered = pmi.collect_rows(self.input_dir)
+            unfiltered = pmi.collect_rows(self.input_dir, apply_filters=False)
+
+        self.assertNotIn("QCon London 2027", {row["name"] for row in filtered})
+        self.assertIn("QCon London 2027", {row["name"] for row in unfiltered})
+        self.assertEqual(len(unfiltered), len(filtered) + 1)
+
     def test_legacy_free_text_year_keeps_identity_and_curation_with_tba_date(self) -> None:
         (self.input_dir / "manual.md").write_text("""\
 | Conf Name | Location | CFP Open | CFP Close | Event/Dates | Topics |
@@ -297,6 +308,26 @@ class TestCollectRows(unittest.TestCase):
 
         second = reconcile_rows(data, {"manual": [current]}, today="2026-11-13")
         self.assertEqual(second.summaries["manual"]["unchanged"], 1)
+
+    def test_broad_watchlist_keeps_closed_candidate_and_status(self) -> None:
+        (self.input_dir / "manual.md").write_text(
+            "- [Past](https://past.example/)\n", encoding="utf-8"
+        )
+        result = pmi.watchlist.CfpResult(
+            "Past Conf",
+            "https://past.example/",
+            cfp_url="https://past.example/cfp",
+            cfp_close="2020-01-01",
+            closed=True,
+        )
+        with mock.patch.object(pmi.watchlist, "resolve", return_value=result) as resolve:
+            rows = pmi.collect_rows(self.input_dir, apply_filters=False)
+
+        self.assertTrue(resolve.call_args.kwargs["include_closed"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["cfp_url"], "https://past.example/cfp")
+        self.assertEqual(rows[0]["cfp_close"], "2020-01-01")
+        self.assertTrue(rows[0]["closed"])
 
     def test_watchlist_failure_raises_without_calling_note_writer(self) -> None:
         (self.input_dir / "manual.md").write_text(

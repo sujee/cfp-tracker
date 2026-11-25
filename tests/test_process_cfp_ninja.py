@@ -28,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests" / "fixtures" / "cfp-ninja"
 sys.path.insert(0, str(ROOT / "src"))
 
+import config
+
 
 def load_module(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -215,6 +217,19 @@ class TestCollectRows(unittest.TestCase):
     def test_results_are_sorted_by_deadline(self) -> None:
         rows = pcn.collect_rows(CUTOFF, TODAY, None)
         self.assertEqual([r["cfp_close"] for r in rows], sorted(r["cfp_close"] for r in rows))
+
+    def test_collection_can_bypass_configured_topic_filters(self) -> None:
+        with mock.patch.object(config, "IGNORE_TOPICS", ["chaos-engineering"]):
+            filtered = pcn.collect_rows(CUTOFF, TODAY, None)
+            unfiltered = pcn.collect_rows(
+                CUTOFF, TODAY, None, apply_filters=False
+            )
+
+        name = "Conf42 Chaos Engineering 2027"
+        self.assertNotIn(name, {row["name"] for row in filtered})
+        self.assertIn(name, {row["name"] for row in unfiltered})
+        self.assertIn("SREday Lisbon 2025 Q4", {row["name"] for row in unfiltered})
+        self.assertEqual(len(unfiltered), len(filtered) + 2)
 
 
 class TestBenefitsOf(unittest.TestCase):

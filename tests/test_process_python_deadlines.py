@@ -94,6 +94,36 @@ class TestCollectRows(unittest.TestCase):
         keys = [(r["name"], r["cfp_close"]) for r in rows]
         self.assertEqual(len(keys), len(set(keys)))
 
+    def test_broad_mode_keeps_historical_cfps(self) -> None:
+        historical = SAMPLE + """\
+- conference: Historic Python Conf
+  year: 2020
+  link: https://historic.example/
+  cfp_link: https://historic.example/cfp
+  cfp: '2020-01-01 23:59:00'
+  place: Online
+  start: 2020-06-01
+  sub: PY
+"""
+        with mock.patch.object(ppd, "_fetch_text", return_value=historical):
+            filtered = ppd.collect_rows(CUTOFF, TODAY, None)
+            broad = ppd.collect_rows(CUTOFF, TODAY, None, apply_filters=False)
+
+        self.assertNotIn("Historic Python Conf", {row["name"] for row in filtered})
+        row = next(row for row in broad if row["name"] == "Historic Python Conf")
+        self.assertEqual(row["cfp_close"], "2020-01-01")
+
+    def test_collection_can_bypass_configured_topic_filters(self) -> None:
+        with mock.patch.object(config, "IGNORE_TOPICS", ["pytexas"]):
+            filtered = ppd.collect_rows(CUTOFF, TODAY, None)
+            unfiltered = ppd.collect_rows(
+                CUTOFF, TODAY, None, apply_filters=False
+            )
+
+        self.assertNotIn("PyTexas", {row["name"] for row in filtered})
+        self.assertIn("PyTexas", {row["name"] for row in unfiltered})
+        self.assertEqual(len(unfiltered), len(filtered) + 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

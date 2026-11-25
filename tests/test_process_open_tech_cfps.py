@@ -19,6 +19,7 @@ FIX = ROOT / "tests" / "fixtures" / "open-tech-cfps"
 sys.path.insert(0, str(ROOT / "src"))
 
 import cfp_writer as cw
+import config
 
 
 def load_module(path: Path, name: str):
@@ -38,11 +39,11 @@ CUTOFF = datetime.date(2026, 10, 13)
 class OpenTechTestCase(unittest.TestCase):
     def setUp(self) -> None:
         # Fixture coverage must not depend on a developer's personal filters.
-        ignore_patch = mock.patch.object(potc, "_IGNORE", [])
+        ignore_patch = mock.patch.object(config, "IGNORE_TOPICS", [])
         ignore_patch.start()
         self.addCleanup(ignore_patch.stop)
 
-    def collect(self, open_data=None, closed_data=None, cutoff=CUTOFF):
+    def collect(self, open_data=None, closed_data=None, cutoff=CUTOFF, apply_filters=True):
         open_data = OPEN if open_data is None else open_data
         closed_data = CLOSED if closed_data is None else closed_data
 
@@ -54,7 +55,7 @@ class OpenTechTestCase(unittest.TestCase):
             raise AssertionError(f"unexpected URL: {url}")
 
         with mock.patch.object(potc, "_fetch_json", side_effect=fake_fetch):
-            return potc.collect_rows(cutoff)
+            return potc.collect_rows(cutoff, apply_filters=apply_filters)
 
 
 class TestFetchCache(OpenTechTestCase):
@@ -253,11 +254,20 @@ class TestCollectRows(OpenTechTestCase):
         self.assertEqual(len(rows), 2)
 
     def test_ignore_topics_checks_names_and_tags(self) -> None:
-        with mock.patch.object(potc, "_IGNORE", ["agile", "azure"]):
+        with mock.patch.object(config, "IGNORE_TOPICS", ["agile", "azure"]):
             rows = self.collect()
         self.assertNotIn("Agile On The Beach 2027", {row["name"] for row in rows})
         self.assertNotIn("PASSMN Monthly Meetings 2026", {row["name"] for row in rows})
         self.assertEqual(len(rows), 2)
+
+    def test_collection_can_bypass_configured_topic_filters(self) -> None:
+        with mock.patch.object(config, "IGNORE_TOPICS", ["agile", "azure"]):
+            rows = self.collect(apply_filters=False)
+        names = {row["name"] for row in rows}
+        self.assertIn("Agile On The Beach 2027", names)
+        self.assertIn("PASSMN Monthly Meetings 2026", names)
+        self.assertIn("VKU-Gipfel 2027", names)
+        self.assertEqual(len(rows), 5)
 
     def test_malformed_feed_fails_instead_of_silently_importing_nothing(self) -> None:
         with self.assertRaisesRegex(ValueError, "cfps list"):

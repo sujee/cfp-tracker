@@ -55,6 +55,7 @@ class SourceRegistryTest(unittest.TestCase):
             self.context.today,
             self.context.cache,
             offline=True,
+            apply_filters=True,
         )
         self.assertEqual(rows, [{"name": "Example", "source": "cfp.ninja"}])
 
@@ -64,7 +65,7 @@ class SourceRegistryTest(unittest.TestCase):
         with mock.patch.object(sources, "load_source", return_value=module):
             rows = sources.collect_source("developers.events", self.context)
         module.collect_rows.assert_called_once_with(
-            self.context.cutoff, self.context.cache, True
+            self.context.cutoff, self.context.cache, True, apply_filters=True
         )
         self.assertEqual(rows[0]["source"], "developers.events")
 
@@ -80,6 +81,7 @@ class SourceRegistryTest(unittest.TestCase):
                     self.context.today,
                     self.context.cache,
                     offline=True,
+                    apply_filters=True,
                 )
                 self.assertEqual(rows, [{"name": name, "source": name}])
 
@@ -99,6 +101,7 @@ class SourceRegistryTest(unittest.TestCase):
             cache=self.context.cache,
             today=self.context.today,
             offline=True,
+            apply_filters=True,
         )
         self.assertEqual(rows[0]["source"], "manual")
 

@@ -256,6 +256,23 @@ IEEE RAS preserves deadline URLs. CCFDDL keeps abstract, submission, rebuttal, a
 rounds separate instead of merging them into one speaker deadline. Every listing adapter adds
 `robotics` and `physical.ai` topics and normalizes equivalent spellings without duplicate variants.
 
+### Reuse the CFP source API
+
+Import `RunContext` and `collect_cfps` from `src/sources.py` for list-oriented consumers.
+Do not invoke source adapter CLIs from another consumer.
+
+- The default source list contains all 11 registered sources.
+- `apply_filters=True` preserves the normal source scope and configured topic filters.
+- `apply_filters=False` returns all structurally valid CFP and deadline rows available to each parser.
+- Broad mode disables cutoffs, configured topics, categories, and hard-coded source-scope exclusions.
+- Broad mode retains names, parseable close dates, CFP evidence, required URLs, and source deduplication.
+- `strict=True` raises the first source error.
+- `strict=False` retains successful rows and records source errors in `CFPCollection.errors`.
+- `select_current_groups` in `src/reconcile.py` performs current-row selection without note reads or writes.
+- Apply conference types, names, and Obsidian filters outside this list API.
+
+See `src/recording-finder/README.md` for the recording consumer and its verification rules.
+
 The reconciler compares source priority only among rows collected for the current run.
 Priority: `manual` > `developers.events` > `cfp.ninja` > `python-deadlines` > `agentconfs` >
 `confs.tech` > `adato-tracker` > `open-tech-cfps` > `realtime-embedded-conferences` >
@@ -282,7 +299,9 @@ file and the README in the same change.
 - `src/process-all.py` — collects enabled sources, reconciles notes, then archives orphans.
   A failed source stops the run before note writes. Skipped sources' notes stay in `data/`.
 - `src/sources.py` — canonical source registry and shared collection context.
-- `src/reconcile.py` — selects current rows, renames revised notes, and merges duplicate state.
+- `src/reconcile.py` — selects current rows through a pure shared helper, then renames notes and merges duplicate state.
+- `src/source_filters.py` — supplies shared topic and category filter options to source adapters.
+- `src/recording-finder/` — records verified conference recordings through the shared CFP-list API.
 - `src/http_cache.py` — shared online-first HTTP cache with an offline mode.
 - `src/process-developer-events.py`, `src/process-cfp-ninja.py`, `src/process-python-deadlines.py`, `src/process-confs-tech.py`, `src/process-adato-tracker.py`, `src/process-open-tech-cfps.py`, `src/process-manual-input.py` — existing per-source fetchers.
 - `src/process-agentconfs.py`, `src/process-realtime-embedded-conferences.py`, `src/process-ieee-ras.py`, `src/process-ccf-deadlines.py` — independent event-listing adapters.

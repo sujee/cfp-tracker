@@ -18,16 +18,13 @@ import sys
 from pathlib import Path
 
 from http_cache import fetch_json
+from source_filters import ignored_topics
 
 API_BASE = "https://1kevgriff.github.io/OpenTechCFPs/api"
 SOURCE = "open-tech-cfps"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from country import country_name_from_alpha2
-
-import config as _cfg
-
-_IGNORE = [t.lower() for t in getattr(_cfg, "IGNORE_TOPICS", [])]
 
 
 def _validate_feed(data, kind: str = "response") -> bool:
@@ -120,9 +117,14 @@ def fetch_records(cache_path: Path | None = None, offline: bool = False) -> list
 
 
 def collect_rows(
-    cutoff: _dt.date, cache_path: Path | None = None, offline: bool = False
+    cutoff: _dt.date,
+    cache_path: Path | None = None,
+    offline: bool = False,
+    *,
+    apply_filters: bool = True,
 ) -> list[dict]:
     """Return current and recently closed CFPs with an actionable CFP URL."""
+    ignored = ignored_topics(apply_filters)
     cutoff_utc = _dt.datetime.combine(cutoff, _dt.time.min, tzinfo=_dt.timezone.utc)
     rows = []
     seen: set[str] = set()
@@ -138,7 +140,7 @@ def collect_rows(
     )
     for event in records:
         close = _parse_utc(event.get("cfp_close_utc"))
-        if close is None or close < cutoff_utc:
+        if close is None or (apply_filters and close < cutoff_utc):
             continue
         name = _text(event.get("name"))
         cfp_url = _text(event.get("url"))
@@ -152,9 +154,9 @@ def collect_rows(
                 tag = _text(value)
                 if tag and tag.lower() != "untagged":
                     topics.append(tag)
-        if any(t in name.lower() for t in _IGNORE):
+        if any(t in name.lower() for t in ignored):
             continue
-        if any(any(ignored in tag.lower() for ignored in _IGNORE) for tag in topics):
+        if any(any(term in tag.lower() for term in ignored) for tag in topics):
             continue
 
         identities = {f"url:{cfp_url}"}

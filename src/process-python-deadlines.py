@@ -12,6 +12,7 @@ from pathlib import Path
 import yaml
 
 from http_cache import fetch_text
+from source_filters import ignored_topics
 
 YAML_URL = "https://raw.githubusercontent.com/jesperdramsch/python-deadlines/main/_data/conferences.yml"
 
@@ -67,11 +68,10 @@ def collect_rows(
     today: _dt.date,
     cache_path: Path | None = None,
     offline: bool = False,
+    *,
+    apply_filters: bool = True,
 ) -> list[dict]:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import config as _cfg
-
-    _IGNORE = [t.lower() for t in getattr(_cfg, "IGNORE_TOPICS", [])]
+    ignored = ignored_topics(apply_filters)
 
     text = _fetch_text(YAML_URL, cache_path, "python-deadlines-conferences.yml", offline=offline)
     data = yaml.safe_load(text)
@@ -86,10 +86,10 @@ def collect_rows(
         name = str(ev.get("conference") or "").strip()
         if not name:
             continue
-        if any(t in name.lower() for t in _IGNORE):
+        if any(t in name.lower() for t in ignored):
             continue
         cfp_end = _parse_date(ev.get("cfp"))
-        if cfp_end is None or cfp_end < cutoff:
+        if cfp_end is None or (apply_filters and cfp_end < cutoff):
             continue
         cfp_link = str(ev.get("cfp_link") or "").strip()
         if not cfp_link:

@@ -31,10 +31,8 @@ PER_PAGE = 100
 CFP_PAGE = "https://cfp.ninja/e"  # public submission page: /e/<slug>
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import config as _cfg
 from http_cache import fetch_json
-
-_IGNORE = [t.lower() for t in getattr(_cfg, "IGNORE_TOPICS", [])]
+from source_filters import ignored_topics
 
 
 def _validate_event_page(data) -> int:
@@ -115,6 +113,8 @@ def collect_rows(
     today: _dt.date,
     cache_path: Path | None = None,
     offline: bool = False,
+    *,
+    apply_filters: bool = True,
 ) -> list[dict]:
     """One row per cfp.ninja event whose CFP deadline is on/after *cutoff*.
 
@@ -122,19 +122,22 @@ def collect_rows(
     can legitimately reappear with a revised deadline.  ``cfp_status`` is ignored
     (it reports ``open`` for years-old rows); the date is the only filter.
     """
+    ignored = ignored_topics(apply_filters)
     rows: list[dict] = []
     seen = set()
     for event in fetch_events(cache_path, offline=offline):
         close = _parse_date(event.get("cfp_close_at"))
-        if close is None or close < cutoff:
+        if close is None or (apply_filters and close < cutoff):
             continue
         name = (event.get("name") or "").strip()
         if not name:
             continue
-        if any(t in name.lower() for t in _IGNORE):
+        if not apply_filters and not event.get("slug"):
+            continue
+        if any(t in name.lower() for t in ignored):
             continue
         tags = [t.strip() for t in (event.get("tags") or "").split(",") if t.strip()]
-        if any(any(ig in t.lower() for ig in _IGNORE) for t in tags):
+        if any(any(ig in t.lower() for ig in ignored) for t in tags):
             continue
         key = (re.sub(r"[^a-z0-9]", "", name.lower()), close)
         if key in seen:

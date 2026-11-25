@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 import cfp_writer as writer
-from reconcile import Existing, reconcile_rows
+from reconcile import Existing, reconcile_rows, select_current_groups
 
 
 def load_archiver():
@@ -40,6 +40,87 @@ def row(**overrides) -> dict:
     }
     value.update(overrides)
     return value
+
+
+class SelectCurrentGroupsTest(unittest.TestCase):
+    def test_same_target_prefers_higher_priority_source(self) -> None:
+        groups = select_current_groups(
+            {
+                "open-tech-cfps": [row()],
+                "developers.events": [row()],
+            }
+        )
+
+        self.assertEqual(len(groups), 1)
+        self.assertEqual([candidate.source for candidate in groups[0]], ["developers.events"])
+
+    def test_compatible_revisions_prefer_later_deadline(self) -> None:
+        earlier = row(cfp_close="2026-12-01")
+        later = row(cfp_close="2026-12-15")
+
+        groups = select_current_groups({"developers.events": [earlier, later]})
+
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(
+            [candidate.row["cfp_close"] for candidate in groups[0]],
+            ["2026-12-15", "2026-12-01"],
+        )
+
+    def test_compatible_names_and_normalized_urls_merge(self) -> None:
+        first = row()
+        second = row(
+            name="Example Summit and Conference 2027",
+            cfp_url="HTTPS://SESSIONIZE.TEST/example-2027/?utm_source=feed",
+        )
+
+        groups = select_current_groups({"developers.events": [first, second]})
+
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0]), 2)
+
+    def test_incompatible_names_sharing_a_form_stay_separate(self) -> None:
+        first = row(name="HalfStack Phoenix 2027")
+        second = row(name="HalfStack Vienna 2027")
+
+        groups = select_current_groups({"developers.events": [first, second]})
+
+        self.assertEqual(len(groups), 2)
+        self.assertTrue(all(len(group) == 1 for group in groups))
+
+    def test_matching_remains_winner_relative_not_transitive(self) -> None:
+        first = row(name="AI Con")
+        bridge = row(name="Con Europe AI")
+        third = row(name="Con Europe")
+        self.assertTrue(writer._names_compatible(first["name"], bridge["name"]))
+        self.assertTrue(writer._names_compatible(bridge["name"], third["name"]))
+        self.assertFalse(writer._names_compatible(first["name"], third["name"]))
+
+        groups = select_current_groups({"developers.events": [first, bridge, third]})
+        group_by_name = {
+            candidate.row["name"]: index
+            for index, group in enumerate(groups)
+            for candidate in group
+        }
+
+        self.assertEqual(group_by_name[first["name"]], group_by_name[bridge["name"]])
+        self.assertNotEqual(group_by_name[bridge["name"]], group_by_name[third["name"]])
+
+    def test_selection_has_no_note_side_effects(self) -> None:
+        rows = {"developers.events": [row()]}
+        original = row()
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            with (
+                mock.patch("reconcile._existing_notes") as read_notes,
+                mock.patch.object(writer, "upsert") as upsert,
+            ):
+                groups = select_current_groups(rows, data_dir=data_dir)
+
+            self.assertEqual(len(groups), 1)
+            read_notes.assert_not_called()
+            upsert.assert_not_called()
+            self.assertFalse(data_dir.exists())
+        self.assertEqual(rows, {"developers.events": [original]})
 
 
 class ReconcileTest(unittest.TestCase):

@@ -80,6 +80,7 @@ class CfpResult:
     # A fetch failure means "could not check", not "no CFP exists". This is
     # important downstream: it must not let an incomplete manifest archive notes.
     failed: bool = False
+    closed: bool = False
 
 
 def parse_entries(text: str) -> list[dict]:
@@ -461,6 +462,7 @@ def resolve(
     cache: Path | None = None,
     today=None,
     offline: bool = False,
+    include_closed: bool = False,
 ) -> CfpResult:
     """Resolve one checklist entry to a CFP candidate and its known details.
 
@@ -493,13 +495,16 @@ def resolve(
             # page. A closed top candidate may still have a current alternative.
             details = dict(result)
             explicitly_closed = details.pop("closed")
-            if explicitly_closed or deadline_before_today(details["cfp_close"], today):
+            closed = explicitly_closed or deadline_before_today(details["cfp_close"], today)
+            if include_closed:
+                return CfpResult(**details, closed=closed)
+            if closed:
                 reason = (
                     f"CFP is explicitly closed: {chosen}"
                     if explicitly_closed
                     else f"CFP closed {details['cfp_close']}: {chosen}"
                 )
-                rejected.append(CfpResult(**details, error=reason))
+                rejected.append(CfpResult(**details, error=reason, closed=True))
                 continue
             # Closing today remains eligible, matching the other sources' >= rule.
             return CfpResult(**details)

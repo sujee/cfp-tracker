@@ -54,6 +54,25 @@ class RunContext:
     offline: bool = False
 
 
+@dataclass
+class CFPCollection:
+    """Normalized CFP rows and non-fatal source errors from one collection run."""
+
+    rows_by_source: dict[str, list[dict]]
+    errors: dict[str, str]
+
+    @property
+    def rows(self) -> list[dict]:
+        """Return rows in source-registry order for list-oriented consumers."""
+        return [row for name in SOURCE_NAMES for row in self.rows_by_source.get(name, [])]
+
+    def raise_for_errors(self) -> None:
+        """Enforce the CFP note pipeline's all-sources-must-succeed contract."""
+        if self.errors:
+            source = next(iter(self.errors))
+            raise RuntimeError(f"CFP source {source} failed: {self.errors[source]}")
+
+
 _MODULES = {}
 
 
@@ -75,32 +94,37 @@ def load_source(name: str):
     return _MODULES[name]
 
 
-def collect_source(name: str, context: RunContext) -> list[dict]:
-    """Return complete normalized rows for *name*, or raise before note writes."""
+def collect_source(
+    name: str, context: RunContext, *, apply_filters: bool = True
+) -> list[dict]:
+    """Return normalized CFP rows without writing notes or applying writer filters."""
     module = load_source(name)
+    options = {"offline": context.offline, "apply_filters": apply_filters}
     if name == "developers.events":
-        return module.collect_rows(context.cutoff, context.cache, context.offline)
+        return module.collect_rows(
+            context.cutoff, context.cache, context.offline, apply_filters=apply_filters
+        )
     if name == "cfp.ninja":
         rows = module.collect_rows(
-            context.cutoff, context.today, context.cache, offline=context.offline
+            context.cutoff, context.today, context.cache, **options
         )
     elif name == "python-deadlines":
         rows = module.collect_rows(
-            context.cutoff, context.today, context.cache, offline=context.offline
+            context.cutoff, context.today, context.cache, **options
         )
     elif name == "confs.tech":
         rows = module.collect_rows(
-            context.cutoff, context.today, context.cache, offline=context.offline
+            context.cutoff, context.today, context.cache, **options
         )
     elif name == "adato-tracker":
         rows = module.collect_rows(
-            context.cutoff, context.today, context.cache, offline=context.offline
+            context.cutoff, context.today, context.cache, **options
         )
     elif name == "open-tech-cfps":
-        rows = module.collect_rows(context.cutoff, context.cache, offline=context.offline)
+        rows = module.collect_rows(context.cutoff, context.cache, **options)
     elif name in LISTING_SOURCES:
         rows = module.collect_rows(
-            context.cutoff, context.today, context.cache, offline=context.offline
+            context.cutoff, context.today, context.cache, **options
         )
     elif name == "manual":
         return module.collect_rows(
@@ -108,15 +132,44 @@ def collect_source(name: str, context: RunContext) -> list[dict]:
             cache=context.cache,
             today=context.today,
             offline=context.offline,
+            apply_filters=apply_filters,
         )
     else:  # Registry validation makes this unreachable.
         raise ValueError(f"unsupported CFP source: {name!r}")
     return [{**row, "source": name} for row in rows]
 
 
+def collect_cfps(
+    context: RunContext,
+    names=SOURCE_NAMES,
+    *,
+    apply_filters: bool = True,
+    strict: bool = True,
+) -> CFPCollection:
+    """Collect a reusable CFP list from selected registered source parsers.
+
+    Consumer-owned topic filters default to the CFP tracker's behavior. Set
+    ``apply_filters=False`` for other consumers. Non-strict runs retain errors
+    beside successful rows so a recording search can remain resumable.
+    """
+    rows_by_source: dict[str, list[dict]] = {}
+    errors: dict[str, str] = {}
+    for name in names:
+        try:
+            rows_by_source[name] = collect_source(
+                name, context, apply_filters=apply_filters
+            )
+        except Exception as exc:
+            if strict:
+                raise
+            rows_by_source[name] = []
+            errors[name] = str(exc)
+    return CFPCollection(rows_by_source, errors)
+
+
 def collect_all(names, context: RunContext) -> dict[str, list[dict]]:
-    """Collect every enabled source before the caller changes any notes."""
-    return {name: collect_source(name, context) for name in names}
+    """Compatibility wrapper for the shared strict CFP-list collector."""
+    return collect_cfps(context, names).rows_by_source
 
 
 def cutoff_for(

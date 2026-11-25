@@ -113,7 +113,9 @@ Everything an agent needs is here, deliberately:
   `--write-discovered-topics`. Normal refreshes leave it unchanged.
 - `src/process-all.py` — collects enabled sources before note writes, reconciles notes, then archives.
 - `src/sources.py` — the source registry and shared run context.
-- `src/reconcile.py` — resolves current ownership, existing note paths, and duplicate merges.
+- `src/reconcile.py` — resolves current ownership through pure `select_current_groups`, plus existing note paths and duplicate merges.
+- `src/source_filters.py` — shares consumer-owned topic and confs.tech category filters across adapters.
+- `src/recording-finder/` — reuses broad CFP collection and pure current-row selection to discover verified recordings.
 - `src/http_cache.py` — the online-first HTTP cache, atomic writes, and offline behavior.
 - `src/process-developer-events.py` — developers.events fetcher (was `src/build-open-cfps.py`; that name remains as a shim).
 - `src/process-cfp-ninja.py` — cfp.ninja fetcher (public `api/v0/events`).
@@ -464,6 +466,9 @@ External callers must pass both manifest types and protect other paused sources 
   callers that still use it directly. Adapter commands use `emit_rows` instead. The full pipeline
   uses structured reconciliation results, not manifests or child-process summary parsing.
   Skipped results appear under `unchanged` in summaries, so `found` still counts collected rows.
+- **The CFP-list API supports consumers other than the note pipeline.** `collect_cfps(context)` reads all 11 registered sources by default. `apply_filters=True` preserves the normal source scope, cutoffs, and configured exclusions. Set it to `False` for every structurally valid row available to each parser. Broad mode also bypasses source-intrinsic currentness and domain scope. It retains CFP evidence, required identifiers, and source deduplication. Non-strict collection preserves successful rows and records source errors. Strict mode preserves the note pipeline's all-or-nothing collection contract.
+- **Current-row selection is a pure shared operation.** `select_current_groups(rows_by_source)` applies the same path priority and CFP URL/name compatibility rules as note reconciliation. It does not read notes, apply event filters, or write files. Recording Finder uses it instead of duplicating reconciliation logic.
+- **Recording additions describe their actual edition.** The finder skips a conference series with an existing recording before any website or YouTube research. A current CFP without a recording can discover an earlier playlist. The importer resolves that playlist to its actual agenda event and updates only that exact `METADATA.csv` event ID. It rejects later recording editions and explicit regional mismatches. It requires official ownership evidence, conference and edition agreement, non-promotional content, clear agenda identity, and a publication date on or after the event date. Search results need separate ownership approval. Automatic failures stay in the review queue. They do not prove that recordings are absent.
 - **Never build frontmatter by hand-stringing values.** Use `cfp_writer`'s helpers; an
   unquoted name with `": "` (e.g. `Agentics Day: MCP + Agents Europe`) produces invalid YAML
   and the note exposes no properties.

@@ -33,10 +33,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import config as _cfg
 from http_cache import fetch_json as _fetch_cached_json
-
-_IGNORE = [t.lower() for t in getattr(_cfg, "IGNORE_TOPICS", [])]
+from source_filters import ignored_topics
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 
@@ -181,6 +179,8 @@ def build_rows(
     cfps: List[Dict[str, Any]],
     events: List[Dict[str, Any]],
     cutoff: datetime.date,
+    ignored=None,
+    apply_filters: bool = True,
 ) -> List[Row]:
     """One enriched row per ``(conference, deadline)`` with ``close >= cutoff``.
 
@@ -189,6 +189,8 @@ def build_rows(
     dates, location, country, topics, languages and URLs from the closest event
     edition via :func:`select_best_event`.
     """
+    if ignored is None:
+        ignored = ignored_topics()
     event_index = build_event_index(events)
     rows: List[Row] = []
     seen: Set[Tuple[str, datetime.date]] = set()
@@ -199,11 +201,13 @@ def build_rows(
         if until_ms is None:
             continue
         close_date = epoch_ms_to_date(int(until_ms))
-        if close_date < cutoff:
+        if apply_filters and close_date < cutoff:
             continue
 
         conf = entry.get("conf") or {}
-        if any(t in (conf.get("name") or "").lower() for t in _IGNORE):
+        if not apply_filters and not (conf.get("name") and entry.get("link")):
+            continue
+        if any(t in (conf.get("name") or "").lower() for t in ignored):
             continue
         dedup_key = (normalize_name(conf.get("name")), close_date)
         if dedup_key in seen:
@@ -224,7 +228,7 @@ def build_rows(
                 t["value"] for t in tags if t.get("key") in ("tech", "topic") and t.get("value")
             )
         )
-        if any(any(ig in (tp or "").lower() for ig in _IGNORE) for tp in topics):
+        if any(any(ig in (tp or "").lower() for ig in ignored) for tp in topics):
             continue
         languages = [t["value"] for t in tags if t.get("key") == "language" and t.get("value")]
         country = extract_country_from_location(loc) or event.get("country") or ""
@@ -251,12 +255,20 @@ def collect_rows(
     cutoff: datetime.date,
     cache_path: Path,
     offline: bool = False,
+    *,
+    apply_filters: bool = True,
 ) -> list[dict]:
     """Collect normalized note rows without writing any CFP notes."""
     cfps = fetch_json(cache_path, "all-cfps.json", SRC_URLS["all-cfps.json"], offline)
     events = fetch_json(cache_path, "all-events.json", SRC_URLS["all-events.json"], offline)
     rows = []
-    for raw in build_rows(cfps, events, cutoff):
+    for raw in build_rows(
+        cfps,
+        events,
+        cutoff,
+        ignored=ignored_topics(apply_filters),
+        apply_filters=apply_filters,
+    ):
         rows.append(
             {
                 "name": raw["name"],

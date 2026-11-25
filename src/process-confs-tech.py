@@ -10,6 +10,7 @@ import urllib.error
 from pathlib import Path
 
 from http_cache import fetch_json
+from source_filters import confs_tech_topics, ignored_topics
 
 GITHUB_API = "https://api.github.com/repos/tech-conferences/conference-data/contents/conferences"
 RAW_BASE = "https://raw.githubusercontent.com/tech-conferences/conference-data/master/conferences"
@@ -77,18 +78,18 @@ def collect_rows(
     today: _dt.date,
     cache_path: Path | None = None,
     offline: bool = False,
+    *,
+    apply_filters: bool = True,
 ) -> list[dict]:
     rows = []
     seen = {}
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import config as _cfg
     import cfp_writer as _writer
 
-    _CONFS_TECH_TOPICS = {
-        t.lower().replace("_", "-")
-        for t in getattr(_cfg, "CONFS_TECH_TOPICS", set())
+    selected_topics = {
+        topic.replace("_", "-") for topic in confs_tech_topics(apply_filters)
     }
-    _IGNORE = [t.lower() for t in getattr(_cfg, "IGNORE_TOPICS", [])]
+    ignored = ignored_topics(apply_filters)
 
     for year in (today.year, today.year + 1):
         try:
@@ -116,9 +117,9 @@ def collect_rows(
             topic = item["name"].removesuffix(".json")
             _DISCOVERED.add(topic)
             if (
-                _CONFS_TECH_TOPICS
+                selected_topics
                 and topic != "general"
-                and topic.lower().replace("_", "-") not in _CONFS_TECH_TOPICS
+                and topic.lower().replace("_", "-") not in selected_topics
             ):
                 continue
             try:
@@ -138,10 +139,12 @@ def collect_rows(
             _validate_topic_events(data, year, item["name"])
             for ev in data:
                 cfp_end = _parse_date(ev.get("cfpEndDate"))
-                if cfp_end is None or cfp_end < cutoff:
+                if cfp_end is None or (apply_filters and cfp_end < cutoff):
                     continue
                 name = ev.get("name") or ""
-                if any(t in name.lower() for t in _IGNORE):
+                if not apply_filters and not (name and ev.get("cfpUrl")):
+                    continue
+                if any(t in name.lower() for t in ignored):
                     continue
                 start = _parse_date(ev.get("startDate"))
                 event_date = start.isoformat() if start else "TBA"

@@ -30,14 +30,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from http_cache import fetch_text
+from source_filters import ignored_topics
 
 PAGE_URL = "https://adatosystems.com/cfp-tracker/"
 CACHE_NAME = "adato-tracker.html"  # cached page under --cache DIR
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import config as _cfg
-
-_IGNORE = [t.lower() for t in getattr(_cfg, "IGNORE_TOPICS", [])]
 
 
 def _fetch_page(cache_path: Path | None = None, offline: bool = False) -> str:
@@ -173,12 +171,15 @@ def collect_rows(
     today: _dt.date,
     cache_path: Path | None = None,
     offline: bool = False,
+    *,
+    apply_filters: bool = True,
 ) -> list[dict]:
     """One row per tracker-table entry whose CFP deadline is on/after *cutoff*.
 
     Deduplication key is ``(normalized name, cfp_close)`` — the same conference
     can legitimately reappear with a revised deadline.
     """
+    ignored = ignored_topics(apply_filters)
     rows: list[dict] = []
     seen = set()
     table_rows = _parse_rows(_fetch_page(cache_path, offline=offline))
@@ -189,9 +190,14 @@ def collect_rows(
         close = _parse_date(cells[5][0])
         event_url = cells[6][1] or ""
         cfp_url = cells[7][1] or ""
-        if not name or not cfp_url or close is None or close < cutoff:
+        if (
+            not name
+            or not cfp_url
+            or close is None
+            or (apply_filters and close < cutoff)
+        ):
             continue
-        if any(t in name.lower() for t in _IGNORE):
+        if any(t in name.lower() for t in ignored):
             continue
         key = (re.sub(r"[^a-z0-9]", "", name.lower()), close.isoformat())
         if key in seen:

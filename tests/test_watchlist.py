@@ -324,6 +324,28 @@ class TestResolveAndCache(unittest.TestCase):
         )
         self.assertIn("closed 2026-10-01", result.error)
 
+    def test_broad_mode_returns_explicitly_closed_candidate_with_status(self) -> None:
+        html = '<h1>Applications Closed</h1><p>The event is December 9-10, 2026.</p>'
+        result = wl.resolve(
+            {"name": "Closed", "event_url": "https://example.org/"},
+            fetcher=self._site(html), today="2026-11-12", include_closed=True,
+        )
+        self.assertEqual(result.cfp_url, "https://example.org/cfp")
+        self.assertEqual(result.error, "")
+        self.assertFalse(result.failed)
+        self.assertTrue(result.closed)
+
+    def test_broad_mode_returns_past_deadline_with_status(self) -> None:
+        html = '<h1>CFP closes October 1, 2026</h1><p>Conference December 9-10, 2026</p>'
+        result = wl.resolve(
+            {"name": "Past", "event_url": "https://example.org/"},
+            fetcher=self._site(html), today="2026-11-12", include_closed=True,
+        )
+        self.assertEqual(result.cfp_close, "2026-10-01")
+        self.assertEqual(result.error, "")
+        self.assertFalse(result.failed)
+        self.assertTrue(result.closed)
+
     def test_deadline_today_is_not_skipped(self) -> None:
         html = '<h1>CFP closes November 12, 2026</h1><p>Conference December 9-10, 2026</p>'
         result = wl.resolve(

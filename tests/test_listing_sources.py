@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures" / "listings"
 sys.path.insert(0, str(ROOT / "src"))
+
+import config
 
 ADAPTERS = (
     "process-agentconfs.py",
@@ -54,10 +57,12 @@ class TestStructuredListings(unittest.TestCase):
         shutil_source = FIXTURES / filename
         (self.cache / filename).write_text(shutil_source.read_text(encoding="utf-8"), encoding="utf-8")
 
-    def rows(self, script: str) -> list[dict]:
+    def rows(self, script: str, apply_filters: bool = True) -> list[dict]:
         module = load_adapter(script)
         self.seed(script)
-        return module.collect_rows(TODAY, TODAY, self.cache, offline=True)
+        return module.collect_rows(
+            TODAY, TODAY, self.cache, offline=True, apply_filters=apply_filters
+        )
 
     def test_agentconfs_keeps_only_current_speaking_robotics_calls(self) -> None:
         rows = self.rows("process-agentconfs.py")
@@ -117,6 +122,88 @@ class TestStructuredListings(unittest.TestCase):
         self.assertEqual(rounds[1][2], "2027-01-20")
         self.assertTrue(all(close_text.endswith("AoE") for _stage, _comment, _close, close_text in rounds))
 
+    def test_agentconfs_broad_mode_keeps_non_robotics_academic_and_robocon(self) -> None:
+        rows = self.rows("process-agentconfs.py", apply_filters=False)
+        by_name = {row["name"]: row for row in rows}
+        self.assertEqual(
+            set(by_name),
+            {
+                "Embedded Vision Summit 2027",
+                "RSS 2027",
+                "RoboCon 2027",
+                "General AI Summit 2027",
+            },
+        )
+        self.assertEqual(by_name["General AI Summit 2027"]["topics"], ["ai-general"])
+        self.assertNotIn("physical.ai", by_name["RoboCon 2027"]["topics"])
+        self.assertIn("robotics", by_name["RSS 2027"]["topics"])
+
+    def test_agentconfs_broad_robot_framework_has_no_synthetic_domain_topics(self) -> None:
+        script = "process-agentconfs.py"
+        module = load_adapter(script)
+        self.seed(script)
+        data = json.loads((self.cache / CACHE_FILES[script]).read_text(encoding="utf-8"))
+        data["events"].append({
+            "name": "Robot Framework Conference 2027",
+            "full_name": "Robot Framework Conference and RoboCon",
+            "type": "conference",
+            "topic_tags": ["test-automation"],
+            "cfp_close": "2020-01-01",
+            "cfp_url": "https://example.test/robot-framework/cfp",
+            "official_url": "https://example.test/robot-framework",
+        })
+        (self.cache / CACHE_FILES[script]).write_text(json.dumps(data), encoding="utf-8")
+
+        rows = module.collect_rows(
+            TODAY, TODAY, self.cache, offline=True, apply_filters=False
+        )
+        row = next(row for row in rows if row["name"] == "Robot Framework Conference 2027")
+        self.assertEqual(row["cfp_close"], "2020-01-01")
+        self.assertEqual(row["topics"], ["test-automation"])
+
+    def test_automatic_broad_mode_keeps_archived_and_month_precision(self) -> None:
+        rows = self.rows(
+            "process-realtime-embedded-conferences.py", apply_filters=False
+        )
+        by_name = {row["name"]: row for row in rows}
+        self.assertEqual(set(by_name), {"RSS 2027", "IROS 2027", "TAROS 2027", "ICRA 2026"})
+        self.assertEqual(by_name["TAROS 2027"]["cfp_close"], "2027-04-10")
+        self.assertEqual(by_name["ICRA 2026"]["cfp_close"], "2025-09-15")
+
+    def test_automatic_broad_non_robotics_rows_have_no_synthetic_domain_topics(self) -> None:
+        script = "process-realtime-embedded-conferences.py"
+        module = load_adapter(script)
+        self.seed(script)
+        records = json.loads((self.cache / CACHE_FILES[script]).read_text(encoding="utf-8"))
+        records.append({
+            "name": "[General AI 2027](https://example.test/ai)",
+            "type": "conference",
+            "status": "archived",
+            "deadline": "2025-01-01",
+            "deadline_precision": "month",
+            "category": "AI",
+        })
+        (self.cache / CACHE_FILES[script]).write_text(json.dumps(records), encoding="utf-8")
+
+        rows = module.collect_rows(
+            TODAY, TODAY, self.cache, offline=True, apply_filters=False
+        )
+        row = next(row for row in rows if row["name"] == "General AI 2027")
+        self.assertEqual(row["topics"], [])
+
+    def test_ccf_broad_mode_keeps_aaai_and_historical_rounds(self) -> None:
+        rows = self.rows("process-ccf-deadlines.py", apply_filters=False)
+        self.assertEqual(len(rows), 5)
+        aaai = next(row for row in rows if row["name"].startswith("AAAI 2027"))
+        self.assertTrue(aaai["cfp_close"].startswith("2026-07-28"))
+        self.assertEqual(aaai["topics"], [])
+
+    def test_ieee_ras_broad_mode_keeps_historical_deadlines(self) -> None:
+        rows = self.rows("process-ieee-ras.py", apply_filters=False)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["cfp_close"], "2026-11-01")
+        self.assertTrue(rows[0]["name"].startswith("Old Robotics:"))
+
     def test_every_adapter_assigns_both_domain_topics(self) -> None:
         for script in ADAPTERS:
             with self.subTest(script=script):
@@ -128,6 +215,19 @@ class TestStructuredListings(unittest.TestCase):
                         if topic.casefold().replace(".", "").replace("-", "").replace(" ", "") == "physicalai"
                     ]
                     self.assertEqual(len(physical_variants), 1)
+
+    def test_every_adapter_can_bypass_configured_topic_filters(self) -> None:
+        for script in ADAPTERS:
+            with self.subTest(script=script):
+                baseline = self.rows(script)
+                ignored_name = baseline[0]["name"]
+                with mock.patch.object(config, "IGNORE_TOPICS", [ignored_name]):
+                    filtered = self.rows(script)
+                    unfiltered = self.rows(script, apply_filters=False)
+                self.assertNotIn(ignored_name, {row["name"] for row in filtered})
+                self.assertIn(ignored_name, {row["name"] for row in unfiltered})
+                for row in baseline:
+                    self.assertIn(row, unfiltered)
 
     def test_domain_topic_variants_are_normalized(self) -> None:
         from listing_source import with_domain_topics

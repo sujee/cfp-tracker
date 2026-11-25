@@ -8,6 +8,7 @@ from pathlib import Path
 
 from http_cache import fetch_json
 from listing_source import conference_start_date, iso_prefix, run_main, with_domain_topics
+from source_filters import ignored_topics
 
 SOURCE = "ccf-deadlines"
 DATA_URL = "https://ccfddl.com/conference/allconf.json"
@@ -52,14 +53,16 @@ def _is_robotics(series: dict) -> bool:
     return bool(_ROBOTICS_TEXT.search(str(series.get("description") or "")))
 
 
-def _rounds(edition: dict, cutoff) -> list[tuple[str, str, str, str]]:
+def _rounds(
+    edition: dict, cutoff, apply_filters: bool = True
+) -> list[tuple[str, str, str, str]]:
     rounds = []
     for timeline_entry in edition.get("timeline", []):
         for field, stage in _FIELDS:
             value = timeline_entry.get(field)
             text = str(value or "").strip()
             close = iso_prefix(text)
-            if not close or close < cutoff.isoformat():
+            if not close or (apply_filters and close < cutoff.isoformat()):
                 continue
             comment = str(timeline_entry.get("comment") or "").strip()
             timezone = str(edition.get("timezone") or "").strip()
@@ -77,31 +80,40 @@ def _location(edition: dict) -> tuple[str, str]:
     return place, ""
 
 
-def collect_rows(cutoff, today, cache_path=None, offline=False) -> list[dict]:
-    import config as _cfg
-
-    ignored = [term.lower() for term in getattr(_cfg, "IGNORE_TOPICS", [])]
+def collect_rows(
+    cutoff, today, cache_path=None, offline=False, *, apply_filters: bool = True
+) -> list[dict]:
+    ignored = ignored_topics(apply_filters)
     rows = []
     seen = set()
     for series in _fetch(cache_path, offline):
-        if not _is_robotics(series):
+        if apply_filters and not _is_robotics(series):
             continue
         title = str(series.get("title") or "").strip()
         for edition in series["confs"]:
-            for stage, comment, close, close_text in _rounds(edition, cutoff):
+            for stage, comment, close, close_text in _rounds(
+                edition, cutoff, apply_filters=apply_filters
+            ):
                 year = str(edition.get("year") or "").strip()
                 name = f"{title} {year} ({stage}{': ' + comment if comment else ''})"
-                if not title or not year or any(term in name.lower() for term in ignored):
-                    continue
                 url = str(edition.get("link") or "").strip()
+                if (
+                    not title
+                    or not year
+                    or (not apply_filters and not url)
+                    or any(term in name.lower() for term in ignored)
+                ):
+                    continue
                 key = (name.casefold(), close, stage, url)
                 if key in seen:
                     continue
                 seen.add(key)
-                topics = ["robotics"]
-                if _ROBOTICS_TEXT.search(str(series.get("description") or "")):
-                    topics.append("physical ai")
-                topics = with_domain_topics(topics)
+                topics = []
+                if apply_filters or _is_robotics(series):
+                    topics = ["robotics"]
+                    if _ROBOTICS_TEXT.search(str(series.get("description") or "")):
+                        topics.append("physical ai")
+                    topics = with_domain_topics(topics)
                 location, country = _location(edition)
                 rows.append({
                     "name": name,

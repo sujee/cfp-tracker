@@ -8,6 +8,7 @@ from pathlib import Path
 
 from http_cache import fetch_json
 from listing_source import conference_start_date, iso_prefix, run_main, with_domain_topics
+from source_filters import ignored_topics
 
 SOURCE = "realtime-embedded-conferences"
 DATA_URL = "https://automaticdai.github.io/realtime-embedded-conferences/assets/data/conferences.json"
@@ -54,13 +55,15 @@ def _is_current(record: dict, cutoff) -> bool:
     return bool(close and close >= cutoff.isoformat())
 
 
-def to_row(record: dict) -> dict:
+def to_row(record: dict, domain_topics: bool = True) -> dict:
     name, event_url = _linked_name(record.get("name"))
     where = str(record.get("where") or "").strip()
-    topics = ["robotics"]
-    if _PHYSICAL_AI.search(f"{name} {record.get('remarks') or ''}"):
-        topics.append("physical ai")
-    topics = with_domain_topics(topics)
+    topics = []
+    if domain_topics:
+        topics = ["robotics"]
+        if _PHYSICAL_AI.search(f"{name} {record.get('remarks') or ''}"):
+            topics.append("physical ai")
+        topics = with_domain_topics(topics)
     return {
         "name": name,
         "event_date": conference_start_date(record.get("when")),
@@ -74,17 +77,29 @@ def to_row(record: dict) -> dict:
     }
 
 
-def collect_rows(cutoff, today, cache_path=None, offline=False) -> list[dict]:
-    import config as _cfg
-
-    ignored = [term.lower() for term in getattr(_cfg, "IGNORE_TOPICS", [])]
+def collect_rows(
+    cutoff, today, cache_path=None, offline=False, *, apply_filters: bool = True
+) -> list[dict]:
+    ignored = ignored_topics(apply_filters)
     rows = []
     seen = set()
     for record in _fetch(cache_path, offline):
-        if not _is_current(record, cutoff):
+        if apply_filters:
+            if not _is_current(record, cutoff):
+                continue
+        elif not iso_prefix(record.get("deadline")):
             continue
-        row = to_row(record)
-        if not row["name"] or any(term in row["name"].lower() for term in ignored):
+        row = to_row(
+            record,
+            domain_topics=(
+                apply_filters or record.get("category") == "Robotics & Learning"
+            ),
+        )
+        if (
+            not row["name"]
+            or (not apply_filters and (not row["cfp_close"] or not row["cfp_url"]))
+            or any(term in row["name"].lower() for term in ignored)
+        ):
             continue
         key = (row["name"].casefold(), row["cfp_close"], row["cfp_url"])
         if key in seen:

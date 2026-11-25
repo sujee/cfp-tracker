@@ -20,6 +20,7 @@ from urllib.parse import unquote
 import cfp_writer
 from cfp_writer import parse_start_date
 import watchlist
+from source_filters import ignored_topics
 
 # Markdown link in a table cell: ``[text](url)`` (optional title).
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
@@ -129,17 +130,15 @@ def _cell(cells: list[str], columns: dict[str, int], field: str) -> str:
     return cells[index] if index is not None and index < len(cells) else ""
 
 
-def parse_rows(text: str) -> list[dict]:
+def parse_rows(text: str, ignored=None) -> list[dict]:
     """Read rows only from Markdown tables with the manual CFP header.
 
     Requiring the five known fields and their delimiter prevents other wide
     tables (including prestige and rubric tables) from becoming CFP notes.
     """
+    if ignored is None:
+        ignored = ignored_topics()
     rows = []
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import config as _cfg
-
-    _IGNORE = [t.lower() for t in getattr(_cfg, "IGNORE_TOPICS", [])]
     lines = text.splitlines()
     index = 0
     while index < len(lines):
@@ -174,7 +173,7 @@ def parse_rows(text: str) -> list[dict]:
             name, url = _clean_name(_cell(cells, columns, "name"))
             if not name or "would you like" in name.lower():
                 continue
-            if any(t in name.lower() for t in _IGNORE):
+            if any(t in name.lower() for t in ignored):
                 continue
             rows.append(
                 {
@@ -262,6 +261,8 @@ def _normalize_row(row: dict) -> dict:
     legacy_year = re.search(r"20\d{2}", raw_event_date) if event_date == "TBA" else None
     if legacy_year:
         normalized["_legacy_event_year"] = legacy_year.group(0)
+    if row.get("closed"):
+        normalized["closed"] = True
     return normalized
 
 
@@ -270,6 +271,8 @@ def collect_rows(
     cache: Path | None = None,
     today=None,
     offline: bool = False,
+    *,
+    apply_filters: bool = True,
 ) -> list[dict]:
     """Collect fully normalized manual rows without writing any CFP notes.
 
@@ -287,6 +290,7 @@ def collect_rows(
     if not input_dir.is_dir():
         raise FileNotFoundError(f"input directory not found: {input_dir}")
 
+    ignored = ignored_topics(apply_filters)
     rows = []
     checked = []
     for input_file in manual_input_files(input_dir):
@@ -294,7 +298,7 @@ def collect_rows(
             text = input_file.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise RuntimeError(f"could not read manual input file {input_file}: {exc}") from exc
-        rows.extend(parse_rows(text))
+        rows.extend(parse_rows(text, ignored=ignored))
         checked.extend(watchlist.parse_entries(text))
 
     # Resolve every checklist before returning any rows. A failed page is
@@ -302,7 +306,13 @@ def collect_rows(
     watch_found = 0
     failures = []
     for entry in checked:
-        result = watchlist.resolve(entry, cache=cache, today=today, offline=offline)
+        result = watchlist.resolve(
+            entry,
+            cache=cache,
+            today=today,
+            offline=offline,
+            include_closed=not apply_filters,
+        )
         if result.error:
             message = f"{entry['name']}: CFP unresolved ({result.error})"
             if result.failed:
@@ -312,17 +322,18 @@ def collect_rows(
             continue
         watch_found += 1
         print(f"manual input: {entry['name']} -> {result.cfp_url}")
-        rows.append(
-            {
-                "name": result.name,
-                "location": result.location,
-                "cfp_close": result.cfp_close,
-                "event_date": result.event_date,
-                "topics": "",
-                "event_url": result.event_url,
-                "cfp_url": result.cfp_url,
-            }
-        )
+        row = {
+            "name": result.name,
+            "location": result.location,
+            "cfp_close": result.cfp_close,
+            "event_date": result.event_date,
+            "topics": "",
+            "event_url": result.event_url,
+            "cfp_url": result.cfp_url,
+        }
+        if result.closed:
+            row["closed"] = True
+        rows.append(row)
     if failures:
         details = "; ".join(failures)
         raise RuntimeError(

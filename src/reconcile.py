@@ -234,6 +234,68 @@ def _close_rank(candidate: Candidate) -> int:
         return date.min.toordinal()
 
 
+def select_current_groups(
+    rows_by_source, *, data_dir=Path()
+) -> list[list[Candidate]]:
+    """Select current rows without reading or changing notes or filter settings.
+
+    The first stage chooses one row per note target by source priority. The
+    second groups compatible normalized CFP URLs, retaining the existing
+    winner-relative, deliberately non-transitive name matching.
+    """
+    data_dir = Path(data_dir)
+    candidates = []
+    ordinal = 0
+    for source, rows in rows_by_source.items():
+        for original in rows:
+            ordinal += 1
+            row = {**original, "source": source}
+            candidates.append(
+                Candidate(row, source, writer.note_path(data_dir, row), ordinal)
+            )
+
+    # First choose one current row per target path. This is intentionally a
+    # current-data comparison, not a comparison with the note's old owner.
+    by_path = {}
+    for candidate in candidates:
+        by_path.setdefault(candidate.target, []).append(candidate)
+    path_winners = []
+    for target, group in by_path.items():
+        group.sort(key=lambda c: (writer._source_priority(c.source), c.ordinal))
+        path_winners.append(group[0])
+
+    # Then resolve differently named/path duplicates by normalized submission
+    # URL plus the existing conservative compatibility check. Only directly
+    # compatible rows merge; transitive guessing through shared forms is avoided.
+    path_winners.sort(
+        key=lambda c: (
+            writer._source_priority(c.source),
+            -_close_rank(c),
+            str(c.target),
+            c.ordinal,
+        )
+    )
+    remaining = path_winners
+    groups = []
+    while remaining:
+        winner = remaining[0]
+        key = writer._url_key(winner.row.get("cfp_url"))
+        compatible = []
+        distinct = []
+        for other in remaining[1:]:
+            same_cfp = (
+                key
+                and writer._url_key(other.row.get("cfp_url")) == key
+                and writer._names_compatible(
+                    winner.row.get("name"), other.row.get("name")
+                )
+            )
+            (compatible if same_cfp else distinct).append(other)
+        groups.append([winner, *compatible])
+        remaining = distinct
+    return groups
+
+
 def reconcile_rows(
     data_dir: Path,
     rows_by_source: dict[str, list[dict]],
@@ -265,11 +327,9 @@ def reconcile_rows(
     config.validate_filter_settings()
     writer._event_type_patterns()
 
-    candidates = []
-    ordinal = 0
+    filtered_rows = {source: [] for source in rows_by_source}
     for source, rows in rows_by_source.items():
         for original in rows:
-            ordinal += 1
             summaries[source]["found"] += 1
             row = {**original, "source": source}
             if writer.event_name_is_ignored(row.get("name")):
@@ -283,52 +343,21 @@ def reconcile_rows(
                 summaries[source]["skipped"] += 1
                 continue
             row["event_type"] = event_type
-            candidates.append(Candidate(row, source, target, ordinal))
+            filtered_rows[source].append(row)
+
+    groups = select_current_groups(filtered_rows, data_dir=data_dir)
 
     def skip(candidate: Candidate) -> None:
         summaries[candidate.source]["skipped"] += 1
 
-    # First choose one current row per target path. This is intentionally a
-    # current-data comparison, not a comparison with the note's old owner.
-    by_path = {}
-    for candidate in candidates:
-        by_path.setdefault(candidate.target, []).append(candidate)
-    path_winners = []
-    for target, group in by_path.items():
-        group.sort(key=lambda c: (writer._source_priority(c.source), c.ordinal))
-        path_winners.append(group[0])
-        for loser in group[1:]:
-            skip(loser)
-
-    # Then resolve differently named/path duplicates by normalized submission
-    # URL plus the existing conservative compatibility check. Only directly
-    # compatible rows merge; transitive guessing through shared forms is avoided.
-    path_winners.sort(
-        key=lambda c: (
-            writer._source_priority(c.source),
-            -_close_rank(c),
-            str(c.target),
-            c.ordinal,
-        )
-    )
-    remaining = path_winners
-    groups = []
-    while remaining:
-        winner = remaining[0]
-        key = writer._url_key(winner.row.get("cfp_url"))
-        compatible = []
-        distinct = []
-        for other in remaining[1:]:
-            same_cfp = (
-                key
-                and writer._url_key(other.row.get("cfp_url")) == key
-                and writer._names_compatible(
-                    winner.row.get("name"), other.row.get("name")
-                )
-            )
-            (compatible if same_cfp else distinct).append(other)
-        groups.append([winner, *compatible])
-        remaining = distinct
+    # Every path winner remains in the URL groups. Account for the same-path
+    # losers that the selection helper deliberately does not return.
+    selected_counts = {source: 0 for source in filtered_rows}
+    for group in groups:
+        for candidate in group:
+            selected_counts[candidate.source] += 1
+    for source, rows in filtered_rows.items():
+        summaries[source]["skipped"] += len(rows) - selected_counts[source]
 
     all_targets = {candidate.target for group in groups for candidate in group}
     produced = set()

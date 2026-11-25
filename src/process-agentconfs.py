@@ -9,6 +9,7 @@ from pathlib import Path
 from country import normalize_country
 from http_cache import fetch_json
 from listing_source import iso_prefix, run_main, with_domain_topics
+from source_filters import ignored_topics
 
 SOURCE = "agentconfs"
 EVENTS_URL = "https://agentconfs.com/data/events.json"
@@ -78,10 +79,12 @@ def _location(event: dict) -> tuple[str, str]:
     return location, country
 
 
-def to_row(event: dict) -> dict:
+def to_row(event: dict, domain_topics: bool = True) -> dict:
     location, country = _location(event)
     tags = event.get("topic_tags")
-    topics = with_domain_topics([str(tag) for tag in tags] if isinstance(tags, list) else [])
+    topics = [str(tag) for tag in tags] if isinstance(tags, list) else []
+    if domain_topics:
+        topics = with_domain_topics(topics)
     event_kind = str(event.get("type") or "conference").strip().casefold()
     if event_kind not in {"conference", "meetup", "summit", "workshop", "hackathon", "webinar", "other"}:
         event_kind = "conference"
@@ -98,16 +101,25 @@ def to_row(event: dict) -> dict:
     }
 
 
-def collect_rows(cutoff, today, cache_path=None, offline=False) -> list[dict]:
-    import config as _cfg
-
-    ignored = [term.lower() for term in getattr(_cfg, "IGNORE_TOPICS", [])]
+def collect_rows(
+    cutoff, today, cache_path=None, offline=False, *, apply_filters: bool = True
+) -> list[dict]:
+    ignored = ignored_topics(apply_filters)
     rows = []
     seen = set()
     for event in _fetch(cache_path, offline)["events"]:
-        if not is_current_speaking_cfp(event, cutoff):
-            continue
-        row = to_row(event)
+        if apply_filters:
+            if not is_current_speaking_cfp(event, cutoff):
+                continue
+            row = to_row(event)
+        else:
+            robotics = (
+                is_robotics_event(event)
+                and "robot framework" not in str(event.get("name") or "").casefold()
+            )
+            row = to_row(event, domain_topics=robotics)
+            if not row["name"] or not row["cfp_close"] or not row["cfp_url"]:
+                continue
         if any(term in row["name"].lower() for term in ignored):
             continue
         key = (row["name"].casefold(), row["cfp_close"], row["cfp_url"])

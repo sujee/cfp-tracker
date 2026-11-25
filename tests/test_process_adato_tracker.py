@@ -28,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests" / "fixtures" / "adato-tracker"
 sys.path.insert(0, str(ROOT / "src"))
 
+import config
+
 
 def load_module(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -183,14 +185,16 @@ class TestRepairMojibake(unittest.TestCase):
 class TestCollectRows(unittest.TestCase):
     def setUp(self) -> None:
         self._orig = pat._fetch_page
-        self._original_ignore = pat._IGNORE
         pat._fetch_page = lambda cache_path=None, offline=False: PAGE
         # Fixture expectations must not depend on a developer's local config.
-        pat._IGNORE = ["bitcoin", "mobile"]
+        self._ignore_patch = mock.patch.object(
+            config, "IGNORE_TOPICS", ["bitcoin", "mobile"]
+        )
+        self._ignore_patch.start()
 
     def tearDown(self) -> None:
+        self._ignore_patch.stop()
         pat._fetch_page = self._orig
-        pat._IGNORE = self._original_ignore
 
     def test_keeps_only_entries_with_a_deadline_on_or_after_cutoff(self) -> None:
         rows = pat.collect_rows(CUTOFF, TODAY, None)
@@ -207,6 +211,23 @@ class TestCollectRows(unittest.TestCase):
         names = {r["name"] for r in rows}
         self.assertNotIn("Dakar Bitcoin Days IV", names)  # IGNORE_TOPICS: bitcoin
         self.assertNotIn("Mobile Makers", names)          # IGNORE_TOPICS: mobile
+
+    def test_collection_can_bypass_configured_topic_filters(self) -> None:
+        rows = pat.collect_rows(CUTOFF, TODAY, None, apply_filters=False)
+        names = {row["name"] for row in rows}
+        self.assertIn("Dakar Bitcoin Days IV", names)
+        self.assertIn("Mobile Makers", names)
+        self.assertEqual(len(rows), 10)
+
+    def test_broad_mode_keeps_every_historical_table_cfp(self) -> None:
+        cutoff = datetime.date(2030, 1, 1)
+        self.assertEqual(pat.collect_rows(cutoff, TODAY, None), [])
+        rows = pat.collect_rows(cutoff, TODAY, None, apply_filters=False)
+        self.assertEqual(len(rows), 10)
+        self.assertIn(
+            "2026-11-07",
+            {row["cfp_close"] for row in rows},
+        )
 
     def test_virtual_row_becomes_online(self) -> None:
         rows = pat.collect_rows(CUTOFF, TODAY, None)

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from http_cache import fetch_text
 from listing_source import run_main, with_domain_topics
+from source_filters import ignored_topics
 
 SOURCE = "ieee-ras"
 CALENDAR_URL = "https://www.ieee-ras.org/events/category/important-dates/deadlines/list/?ical=1"
@@ -85,10 +86,10 @@ def to_row(event: dict, close: str) -> dict:
     }
 
 
-def collect_rows(cutoff, today, cache_path=None, offline=False) -> list[dict]:
-    import config as _cfg
-
-    ignored = [term.lower() for term in getattr(_cfg, "IGNORE_TOPICS", [])]
+def collect_rows(
+    cutoff, today, cache_path=None, offline=False, *, apply_filters: bool = True
+) -> list[dict]:
+    ignored = ignored_topics(apply_filters)
     rows = []
     seen = set()
     for event in parse_events(_fetch(cache_path, offline)):
@@ -100,7 +101,7 @@ def collect_rows(cutoff, today, cache_path=None, offline=False) -> list[dict]:
             close = datetime.datetime.strptime(event.get("DTSTART", ""), "%Y%m%d").date().isoformat()
         except ValueError:
             continue
-        if close < cutoff.isoformat():
+        if apply_filters and close < cutoff.isoformat():
             continue
         row = to_row(event, close)
         if not row["name"] or not row["cfp_url"] or any(term in row["name"].lower() for term in ignored):

@@ -246,6 +246,24 @@ class TestCollectRows(unittest.TestCase):
             pct.collect_rows(CUTOFF, TODAY, None)
         self.assertEqual(self.requested_topics, ["general", "python", "javascript"] * 2)
 
+    def test_collection_can_bypass_topic_allowlist(self) -> None:
+        with mock.patch.object(config, "CONFS_TECH_TOPICS", {"python"}):
+            pct.collect_rows(CUTOFF, TODAY, None, apply_filters=False)
+        self.assertEqual(self.requested_topics, ["general", "python", "javascript"] * 2)
+
+    def test_collection_can_bypass_ignored_topics(self) -> None:
+        with mock.patch.object(config, "IGNORE_TOPICS", ["webdev"]):
+            filtered = pct.collect_rows(CUTOFF, TODAY, None)
+            unfiltered = pct.collect_rows(
+                CUTOFF, TODAY, None, apply_filters=False
+            )
+
+        self.assertNotIn("Webdevcon", {row["name"] for row in filtered})
+        self.assertIn("Webdevcon", {row["name"] for row in unfiltered})
+        self.assertIn("Digital Crafts Day", {row["name"] for row in unfiltered})
+        self.assertNotIn("Fosdem", {row["name"] for row in unfiltered})
+        self.assertEqual(len(unfiltered), len(filtered) + 2)
+
     def test_missing_next_year_listing_keeps_current_year_rows(self) -> None:
         def missing_next_year(url, cache_path=None, cache_key=None, offline=False, validator=None):
             if url.rstrip("/").endswith("2027"):

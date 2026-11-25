@@ -28,6 +28,7 @@ Enjoying CFP Tracker? Your ⭐️ will help the project reach more speakers.
 - [Synchronize submissions](#synchronize-submissions)
 - [Using Agents](#using-agents)
 - [Conference prestige](#conference-prestige)
+- [Recording Finder](#recording-finder)
 - [Sources](#sources)
 - [Development](#development)
 - [License](#license)
@@ -257,6 +258,19 @@ A tier describes the conference. Your shortlist describes your interest.
 # Report prestige matches without changing notes.
 uv run python src/apply-prestige.py --check
 ```
+
+## Recording Finder
+
+Recording Finder searches for recordings across every registered CFP source.
+It shares the source parsers and current-row selection with CFP Tracker.
+It does not change CFP notes.
+
+```bash
+uv run python src/recording-finder/find_recordings.py \
+  --agenda-repo /path/to/developers-conferences-agenda
+```
+
+See [`src/recording-finder/README.md`](src/recording-finder/README.md) for verification rules and report options.
 
 ## Sources
 

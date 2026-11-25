@@ -28,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests" / "fixtures" / "developers-events"
 sys.path.insert(0, str(ROOT / "src"))
 
+import config
+
 
 def load_module(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -90,14 +92,14 @@ class TestBuildRows(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         # Fixture expectations must not depend on a developer's local config.
-        cls._original_ignore = pde._IGNORE
-        pde._IGNORE = ["mobile"]
+        cls._ignore_patch = mock.patch.object(config, "IGNORE_TOPICS", ["mobile"])
+        cls._ignore_patch.start()
         cls.rows = pde.build_rows(CFPS, EVENTS, CUTOFF)
         cls.by_name = {r["name"]: r for r in cls.rows}
 
     @classmethod
     def tearDownClass(cls) -> None:
-        pde._IGNORE = cls._original_ignore
+        cls._ignore_patch.stop()
 
     def test_keeps_the_open_cfps(self) -> None:
         self.assertEqual(set(self.by_name), EXPECTED)
@@ -113,6 +115,33 @@ class TestBuildRows(unittest.TestCase):
 
     def test_drops_ignored_topic_name(self) -> None:
         self.assertNotIn("Mobile Makers 2027", self.by_name)  # "mobile" in IGNORE_TOPICS
+
+    def test_collection_can_bypass_configured_topic_filters(self) -> None:
+        def fake_fetch(cache_dir, filename, url, offline=False):
+            return CFPS if filename == "all-cfps.json" else EVENTS
+
+        with mock.patch.object(pde, "fetch_json", side_effect=fake_fetch):
+            filtered = pde.collect_rows(CUTOFF, Path("unused"))
+            unfiltered = pde.collect_rows(
+                CUTOFF, Path("unused"), apply_filters=False
+            )
+
+        filtered_names = {row["name"] for row in filtered}
+        unfiltered_names = {row["name"] for row in unfiltered}
+        self.assertNotIn("Mobile Makers 2027", filtered_names)
+        self.assertIn("Mobile Makers 2027", unfiltered_names)
+        self.assertEqual(
+            unfiltered_names - filtered_names,
+            {"Mobile Makers 2027", "HashiConf EU"},
+        )
+        self.assertIn(
+            "2019-03-15",
+            {row["cfp_close"] for row in unfiltered if row["name"] == "HashiConf EU"},
+        )
+        self.assertIn(
+            "2025-12-19",
+            {row["cfp_close"] for row in unfiltered if row["name"] == "Dutch AI Conference"},
+        )
 
     def test_event_without_a_cfp_is_not_a_row(self) -> None:
         self.assertNotIn("STARWEST", self.by_name)  # present in all-events only
