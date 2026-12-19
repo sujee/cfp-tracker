@@ -16,7 +16,6 @@ formulas:
   is_prestigious: tier == 1 || tier == 2
   is_priority: priority == "P0" || priority == "P1"
   is_open: status != "dismissed" && status != "submitted"
-  status_label: if(status == "shortlisted", "⭐ " + status, if(status == "submitted", "📤 " + status, if(status == "dismissed", "🗑️ " + status, status)))
 properties:
   formula.cfp_title:
     displayName: Event
@@ -25,8 +24,6 @@ properties:
   priority:
     displayName: Priority
   status:
-    displayName: Status
-  formula.status_label:
     displayName: Status
   tier:
     displayName: Tier
@@ -58,7 +55,7 @@ views:
       - priority
       - cfp_close
       - formula.cfp_title
-      - formula.status_label
+      - status
       - event_date
       - location
       - country
@@ -88,7 +85,7 @@ views:
       - priority
       - cfp_close
       - formula.cfp_title
-      - formula.status_label
+      - status
       - event_date
       - location
       - country
@@ -120,7 +117,7 @@ views:
       - priority
       - cfp_close
       - formula.cfp_title
-      - formula.status_label
+      - status
       - event_date
       - location
       - country
@@ -150,7 +147,7 @@ views:
       - cfp_close
       - priority
       - formula.cfp_title
-      - formula.status_label
+      - status
       - event_date
       - location
       - topics
@@ -175,7 +172,7 @@ views:
       - cfp_close
       - priority
       - formula.cfp_title
-      - formula.status_label
+      - status
       - event_date
       - location
       - topics
@@ -230,7 +227,7 @@ views:
       - cfp_close
       - priority
       - formula.cfp_title
-      - formula.status_label
+      - status
       - event_date
       - location
       - country
@@ -257,7 +254,7 @@ views:
       - cfp_close
       - priority
       - formula.cfp_title
-      - formula.status_label
+      - status
       - event_date
       - location
       - country
@@ -282,7 +279,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -303,7 +300,7 @@ views:
       - cfp_close
       - tier
       - priority
-      - formula.status_label
+      - status
       - formula.submission_count
       - formula.cfp_title
       - event_date
@@ -335,7 +332,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -366,7 +363,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -396,7 +393,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -443,7 +440,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -472,7 +469,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -500,7 +497,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - updated
       - formula.cfp_title
       - event_date
@@ -515,8 +512,10 @@ views:
     columnSize:
       note.cfp_close: 109
       note.tier: 58
-      note.priority: 42
+      note.priority: 98
+      formula.submission_count: 62
       note.status: 67
+      note.updated: 180
       formula.cfp_title: 274
       note.event_date: 139
       note.location: 201
@@ -533,7 +532,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - updated
       - formula.cfp_title
       - event_date
@@ -557,7 +556,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -580,7 +579,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -602,7 +601,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -624,7 +623,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -646,7 +645,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -668,7 +667,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -690,7 +689,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -715,7 +714,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -740,7 +739,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -768,7 +767,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
@@ -795,7 +794,7 @@ views:
       - tier
       - priority
       - formula.submission_count
-      - formula.status_label
+      - status
       - formula.cfp_title
       - event_date
       - location
