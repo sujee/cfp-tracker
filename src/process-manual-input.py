@@ -21,6 +21,7 @@ import cfp_writer
 from cfp import CFP, CFPFilters, apply_common_filters, parse_date
 from cfp_writer import parse_start_date
 import watchlist
+from paths import DATA_DIR
 from source_api import SourceContext
 from source_filters import ignored_topics
 
@@ -379,7 +380,7 @@ class ManualInputSource:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default="data")
+    ap.add_argument("--out", default=str(DATA_DIR))
     ap.add_argument("--input", default="input")
     ap.add_argument("--manifest", default=None)
     ap.add_argument("--superseded-manifest", default=None)

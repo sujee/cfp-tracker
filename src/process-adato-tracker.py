@@ -31,6 +31,7 @@ from pathlib import Path
 
 from cfp import CFP, CFPFilters, apply_common_filters
 from http_cache import fetch_text
+from paths import DATA_DIR
 from source_api import SourceContext
 from source_filters import ignored_topics
 
@@ -247,7 +248,7 @@ class AdatoTrackerSource:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Parse CFPs from the Adato Systems CFP Tracker page.")
-    ap.add_argument("--out", default="data")
+    ap.add_argument("--out", default=str(DATA_DIR))
     ap.add_argument("--today", default=_dt.date.today().isoformat())
     ap.add_argument("--months-back", type=int, default=1)
     ap.add_argument(

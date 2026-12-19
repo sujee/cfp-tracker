@@ -25,7 +25,7 @@ CONFS_TECH_TOPICS = {
 
 # Which sources the refresh fetches, in run order (mirrors SOURCE_PRIORITY in
 # cfp_writer.py). Remove a source to skip it for a run. Notes owned by a
-# skipped source are left in data/ untouched — they are NOT archived — so you can
+# skipped source are left in cfps/data/ untouched — they are NOT archived — so you can
 # re-enable the source later without losing anything. Keep nonempty; unknown or
 # empty values fail the run (same contract as EVENT_TYPES).
 INPUT_SOURCES = [
@@ -42,7 +42,7 @@ INPUT_SOURCES = [
 # Manual input processes every file below input/ except input/archived/.
 # Remove "manual" from INPUT_SOURCES to disable manual input.
 
-# Allow-list of event_type values to keep in data/. Other types are skipped and
+# Allow-list of event_type values to keep in cfps/data/. Other types are skipped and
 # existing notes are archived. Valid values: conference, meetup, summit,
 # workshop, hackathon, webinar, other. Keep nonempty; invalid values fail a run.
 # To keep only conferences and summits: EVENT_TYPES = ["conference", "summit"]

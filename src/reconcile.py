@@ -36,7 +36,7 @@ class Existing:
         )
         custom = set(self.fm) - writer.KNOWN_FM_KEYS - {"tier"}
         return bool(
-            writer._as_bool(self.fm.get("shortlist"))
+            writer.has_tracked_status(self.fm)
             or writer._read_submissions(self.fm)
             or notes
             or writer._as_str(self.fm.get("notes")).strip()

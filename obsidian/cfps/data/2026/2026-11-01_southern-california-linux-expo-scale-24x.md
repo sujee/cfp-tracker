@@ -15,8 +15,8 @@ languages:
 event_url: https://www.socallinuxexpo.org/
 cfp_url: https://www.socallinuxexpo.org/scale/24x/cfp
 source: developers.events
-shortlist: true
-dismissed: false
+priority: P1
+status: submitted
 submissions:
   - "[[scale-24x-talk-1]]"
 created: 2026-11-02T00:00:00

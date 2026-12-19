@@ -5,14 +5,14 @@ Field notes for this code folder. The procedure an agent should follow is in
 and the shape each CFP note must take.
 
 Code and support files live in this folder (the repo). The Obsidian
-vault's `cfps/` folder contains only `data/` and `archived/`. This folder's `data`
-and `archived` entries are relative symlinks to those vault directories, so the existing
-commands operate on the notes in place. On a fresh clone the two symlinks must be created
-first (`ln -s` commands in README › Quick start).
+vault's `cfps/` folder contains only `data/` and `archived/`. This folder's `cfps`
+entry is a relative symlink to that vault folder, so the existing
+commands operate on the notes in place. On a fresh clone the symlink must be created
+first (the `ln -s` command in README › Quick start).
 
 This folder is a git repo with `origin` → `git@github.com:sujee/cfp-tracker.git`.
 
-Keeps a set of **one note per conference** under `data/`, refreshed from public CFP feeds
+Keeps a set of **one note per conference** under `cfps/data/`, refreshed from public CFP feeds
 (developers.events, cfp.ninja, confs.tech, adato-tracker, Open Tech CFPs, and hand-curated
 files under `input/`, except `input/archived/`). The notes are the
 data source for the `cfps` base in the dashboard (`0-dashboard/bases/cfps.base`).
@@ -80,7 +80,7 @@ those values determine the note path; the newest source `updated` record wins du
 ## How to run
 
 ```
-uv run python src/process-all.py      # every source → data/   (uv project: pyproject.toml + uv.lock)
+uv run python src/process-all.py      # every source → cfps/data/   (uv project: pyproject.toml + uv.lock)
 # or:  python3 src/process-all.py
 ```
 
@@ -104,15 +104,16 @@ Everything an agent needs is here, deliberately:
 
 - `INSTRUCTIONS.md` — the procedure (command, checklist, rules).
 - `AGENTS.md` — this file: data shapes, pitfalls, note shape.
-- `data/<year>/` — symlink to the per-CFP notes in the vault (what `cfps.base` reads).
-- `archived/<year>/` — symlink to notes no source produces any more, moved aside by
-  `src/archive-orphans.py`; shown only in the base's Archived view.
+- `cfps/` — symlink to the vault's CFP folder. Its `data/<year>/` holds the per-CFP notes
+  (what `cfps.base` reads). Its `archived/<year>/` holds the notes that no source produces any
+  more, moved aside by `src/archive-orphans.py`; shown only in the base's Archived view.
 - `src/config.py` — tracked defaults plus the validated `config_local.py` loader.
 - `src/config_local.py` — personal overrides, gitignored; copy `src/config_local.example.py`
   to create it. Unset settings inherit the defaults.
 - `src/discovered-topics.txt` — reference-only confs.tech topics. Write it explicitly with
   `--write-discovered-topics`. Normal refreshes leave it unchanged.
 - `src/process-all.py` — collects enabled sources before note writes, reconciles notes, then archives.
+- `src/paths.py` — repo-relative note folders (`cfps/data`, `cfps/archived`), shared by the CLI defaults.
 - `src/cfp.py` — the immutable `CFP` model, explicit `CFPFilters`, date handling, and common filtering.
 - `src/source_api.py` — the `CFPSource` protocol, `SourceContext`, typed `CFPCollection`, and common `get_cfps` coordinator.
 - `src/sources.py` — the source registry and eager or lazy source construction.
@@ -164,7 +165,7 @@ Everything an agent needs is here, deliberately:
   slices of the downloaded data.
 - `tmp/cfps.md` — an earlier generated report, now a legacy/scratch copy kept in the excluded `tmp/`.
 
-Do not replace the `data/` or `archived/` symlinks with ordinary directories: a refresh would
+Do not replace the `cfps` symlink with an ordinary directory: a refresh would
 then write outside the vault. The Python sources and docs are real files in this code folder.
 
 ## Git
@@ -174,9 +175,8 @@ then write outside the vault. The Python sources and docs are real files in this
 - Before starting a feature, offer to commit existing changes.
 - Before starting a feature, offer to create another worktree.
 - Create each worktree beside the existing worktrees. Do not place it inside another worktree or OpenCode's internal worktree directory.
-- `data/` and `archived/` are gitignored symlinks into the vault (`README.md` › Quick start
-  creates them). Never force-add their contents, and never replace them with real
-  directories.
+- `cfps` is a gitignored symlink into the vault (`README.md` › Quick start
+  creates it). Never force-add its contents, and never replace it with a real directory.
 
 ## Note shape
 
@@ -196,20 +196,31 @@ languages: [english]           # optional; from developers.events event tags; ot
 event_url: https://…           # conference site
 cfp_url: https://…             # CFP / submission URL
 source: developers.events      # developers.events | cfp.ninja | confs.tech | adato-tracker | open-tech-cfps | manual
-shortlist: false               # user flag, preserved across runs
-dismissed: false               # user flag, defaults false and preserved across runs; true hides live views
+priority: Unassigned           # you: P0 | P1 | P2 | P3 | Unassigned; preserved across runs
+status: new                    # you: new | shortlisted | dismissed | submitted; preserved across runs
+priority_reason:               # optional; one line on why you chose the priority
+evaluated_by:                  # optional; who set the priority and status
+evaluated_date:                # optional; YYYY-MM-DD of the last evaluation
 submissions: []                # wiki links (a list), preserved across runs
 curated_fields: [location]      # optional; source fields the user owns
 created: 2026-11-06T00:00:00  # pipeline stamp: first-seen timestamp, set once
 updated: 2026-11-06T00:00:00  # pipeline stamp: last source-driven rewrite
 conflict: true                 # optional; computed when a curated or blank-source conflict exists
-replaces: [2026/2026-11-01_duplicate.md]  # optional; merged duplicate lineage, relative to data/
+replaces: [2026/2026-11-01_duplicate.md]  # optional; merged duplicate lineage, relative to cfps/data/
 tier: 1                        # optional; curated from prestige.md (1 flagship, 2 major, 3 notable)
 ```
 
 `created` and `updated` are ISO timestamps. A date-only legacy stamp is upgraded to midnight
 (`YYYY-MM-DDT00:00:00`) on the next rewrite. `normalize-data.py` performs that upgrade for the
 whole tree.
+
+`priority` ranks an event: `P0` must consider, `P1` strong candidate, `P2` potentially
+interesting, `P3` low relevance, and `Unassigned` not yet evaluated. `status` records the
+decision: `new`, `shortlisted`, `dismissed`, or `submitted`. The writer preserves both values,
+and back-fills a missing value with `Unassigned` or `new`. A legacy `shortlist`/`dismissed`
+flag migrates to `status` on the first rewrite, then the legacy key is removed.
+`priority_reason`, `evaluated_by`, and `evaluated_date` are optional user metadata.
+`tests/test_cfp_writer.py` checks a generated note against the template's keys and order.
 
 `curated_fields` lists the source-owned fields the user owns. The writer checks `location`,
 `country`, `cfp_close`, `event_url`, and `cfp_url`. `cfp_close` is curatable because a feed is
@@ -254,8 +265,8 @@ are double-quoted and stay valid YAML. A value YAML would otherwise retype is qu
 `"365"` and reads back as a string (`_yaml_reads_as_non_string`). ISO dates and timestamps are the
 deliberate exception: `event_date` and `cfp_close` stay unquoted so PyYAML types them as dates,
 and `created`/`updated` stay unquoted so PyYAML types them as datetimes. Obsidian maps them to
-its date property, and `_as_str` turns them back into their ISO form. `shortlist` and
-`dismissed` are written as bare `true`/`false` booleans. C0/C1 controls use escaped Unicode in
+its date property, and `_as_str` turns them back into their ISO form. `priority` and `status`
+are plain strings, written through `_yaml_str`, so a quoted value stays valid. C0/C1 controls use escaped Unicode in
 JSON-quoted values, so an input field cannot split the YAML structure. The adato tracker also
 repairs common Latin-1/UTF-8 double encoding before rendering fields such as `Århus`. A character
 outside Latin-1 is never corruption, so it splits the value: each Latin-1 run around it repairs
@@ -295,9 +306,9 @@ External callers must pass both manifest types and protect other paused sources 
   pipeline stage.
 - **The source-owned fields are regenerated; everything else survives a refresh.**
   `event_name`, `event_date`, `location`, `country`, `cfp_close`, `benefits`, `languages`,
-  `event_url`, `cfp_url`, `source` are rebuilt from the CFP; `shortlist`, `dismissed`,
-  `submissions`, the `## Notes` body, and any *extra* frontmatter property you add (e.g. `priority`,
-  `tags`, a nested `contact:` map) are preserved. `type: cfp` is fixed.
+  `event_url`, `cfp_url`, `source` are rebuilt from the CFP; `priority`, `status`,
+  `submissions`, the `## Notes` body, and any *extra* frontmatter property you add (e.g.
+  `priority_reason`, `tags`, a nested `contact:` map) are preserved. `type: cfp` is fixed.
   Legacy `name` is a fallback for `event_name`. A rewrite removes `name`. Renaming this key alone does not advance `updated`.
 - **`event_type` is inferred once, then sticky.** New/unset notes use `infer_event_type(name)`,
   driven by the ordered `EVENT_TYPE_KEYWORDS` mapping, with defaults in `src/config.py` and
@@ -375,8 +386,8 @@ External callers must pass both manifest types and protect other paused sources 
   match, so untouched notes keep their mtime and your edits are never clobbered. Ordinary rewrites
   preserve extra-property lines, including block lists and nested maps. A duplicate curation merge
   preserves their values semantically and may reformat them with PyYAML. The exceptions are
-  missing `created`/`updated` stamps and a missing `dismissed` flag: those back-fill once without
-  advancing valid stamps, then the note is unchanged again.
+  missing `created`/`updated` stamps and a missing `priority`/`status`: those back-fill once
+  without advancing valid stamps, then the note is unchanged again.
 - **Changed note writes are atomic.** The writer writes a temporary sibling before replacing the
   destination. A failed write leaves the previous content intact. Existing permissions survive.
   Temporary files are removed after success or failure.
@@ -385,8 +396,8 @@ External callers must pass both manifest types and protect other paused sources 
   the suite passing — update tests whose expectations legitimately changed, and add tests for
   new behaviour. Fixtures are real slices of the downloaded data under `tests/fixtures/`.
 - **The archiver has curation and rolling-window exceptions.** `process-all.py` passes the reconciled live
-  paths to the archiver. The archiver retains an unproduced note with a shortlist, a submission,
-  body notes, legacy frontmatter notes, or custom metadata. A registry-managed `tier` alone does
+  paths to the archiver. The archiver retains an unproduced note with a tracked status
+  (`shortlisted` or `submitted`), a submission, body notes, legacy frontmatter notes, or custom metadata. A registry-managed `tier` alone does
   not prevent archiving. An eligible unproduced note also stays live when its ISO `cfp_close` is
   on or after the shared cutoff. Configured name, type, and topic exclusions still apply. A current
   identity match prevents retention for an uncurated note. A free-text close receives no window
@@ -396,18 +407,20 @@ External callers must pass both manifest types and protect other paused sources 
   collapses by deleting only the live duplicate. Conflicting copies receive a numbered
   `-collision-N.md` filename, so different versions remain available without aborting the run.
   Each paired `(-dismissed)` data view uses `formula.is_live` to exclude dismissed
-  notes. Its `(+dismissed)` variant uses `formula.is_in_data` instead. **Short listed** and
+  notes. Its `(+dismissed)` variant uses `formula.is_in_data` instead. **Shortlisted** and
   **Submitted** are single views without dismissal filtering or a Dismissed column; Submitted also
   shows `formula.submission_count`. **Dismissed** and **Archived** are single views that include
   dismissed notes. Folder filters are per-view because the base's top-level filter ANDs with every view, so a global
   data-folder restriction would blank Archived. Only `type: cfp` notes are touched. Other files in
-  `data/` are left alone. `--no-archive` disables archiving.
-- **`dismissed: true` is the user's "not interested" flag.** New notes and the vault template
-  default it to `false`; `upsert` and `normalize_file` back-fill it when missing without advancing
-  valid stamps. It is in `KNOWN_FM_KEYS`, normalized to a bare Boolean on rewrite, and preserved
-  across refreshes; the note stays in `data/` (a manual move to `archived/` would instead be
-  re-created by the next run). `cfps.base` derives `formula.is_dismissed` / `formula.is_live` from
-  it, so a view updates as soon as the property is set — no re-run. The two folder paths live once
+  `cfps/data/` are left alone. `--no-archive` disables archiving.
+- **`status` and `priority` are the user's research state.** New notes start at
+  `status: new` and `priority: Unassigned`; `upsert` and `normalize_file` back-fill both when
+  missing without advancing valid stamps. Both keys are in `KNOWN_FM_KEYS` and are preserved
+  across refreshes; the note stays in `cfps/data/` (a manual move to `cfps/archived/` would instead be
+  re-created by the next run). A legacy `shortlist: true` or `dismissed: true` flag migrates to
+  `status` once (to `shortlisted` or `dismissed`), then the legacy key is dropped.
+  `cfps.base` derives `formula.is_dismissed` / `formula.is_live` from
+  `status`, so a view updates as soon as the property is set — no re-run. The two folder paths live once
   each as `formula.data_dir` / `formula.archived_dir` and match as path *suffixes*
   (`("/" + file.path).contains("/" + formula.data_dir)`), so the same base file works for a
   vault rooted at `cfps/` (the landing instructions) and for this vault
@@ -464,7 +477,7 @@ External callers must pass both manifest types and protect other paused sources 
   canonical path. No archived predecessor remains. Current compatible CFPs are revisions on a
   priority tie. The later deadline wins.
 - **A revision preserves state while duplicate merges archive losers.** The writer accepts an
-  existing note path. It carries `shortlist`, `dismissed`, submissions, body notes, custom
+  existing note path. It carries `priority`, `status`, submissions, body notes, custom
   properties, sticky event types, and `created` to the target. A field listed in `curated_fields`
   keeps the note's value instead of the current CFP's. `merge_curation` copies such a value from a
   duplicate loser when the survivor does not own that field. The surviving note preserves live
@@ -586,7 +599,7 @@ External callers must pass both manifest types and protect other paused sources 
 
 - Note count is in the ballpark of `untilDate >= cutoff` rows in the freshly fetched
   `all-cfps.json` (after dedupe) plus confs.tech and manual rows.
-- Every note under `data/` parses as valid YAML frontmatter, `event_date` is `YYYY-MM-DD`
+- Every note under `cfps/data/` parses as valid YAML frontmatter, `event_date` is `YYYY-MM-DD`
   (or `TBA`), and `event_type` is nonempty (inferred or manually curated).
 - `python3 src/normalize-data.py` is idempotent — running it twice leaves the tree unchanged.
 - `python3 src/apply-prestige.py` is idempotent too, and every `tier` value is `1`, `2`, or `3`.

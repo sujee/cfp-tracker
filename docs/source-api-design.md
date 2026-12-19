@@ -92,7 +92,7 @@ Optional source text preserves values such as `TBA`, `Unstated`, and timezone-qu
 | `metadata` | Read-only source-specific values, such as `closed` or `_legacy_event_year`. |
 
 Note-owned state does not belong in `CFP`.
-Examples include `shortlist`, `dismissed`, `submissions`, `tier`, and note timestamps.
+Examples include `priority`, `status`, `submissions`, `tier`, and note timestamps.
 
 ### Class relationships
 

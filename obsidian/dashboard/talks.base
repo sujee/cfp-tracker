@@ -1,58 +1,40 @@
 filters:
   and:
     - type == "talk"
-    - '!file.folder.contains("template")'
+    - '!file.path.startsWith("templates/")'
 formulas:
+  submission_count: file.backlinks.filter(value.asFile().properties.type == "talk-submission").length
+  submissions: file.backlinks.filter(value.asFile().properties.type == "talk-submission")
   talk_title: link(file.path, if(title, title, file.name))
 properties:
+  formula.submission_count:
+    displayName: Submissions
+  formula.submissions:
+    displayName: Submission Links
   formula.talk_title:
     displayName: Talk
-  status:
-    displayName: Status
-  talk-type:
-    displayName: Session type
-  audience_level:
-    displayName: Audience level
-  duration:
-    displayName: Duration
-  demo_required:
-    displayName: Demo required
-  updated:
-    displayName: Updated
   talk_url:
-    displayName: Talk link
-  sessionize_url:
-    displayName: Sessionize link
+    displayName: URL
 views:
   - type: table
-    name: All Talks
+    name: Talks
     order:
       - formula.talk_title
       - status
+      - formula.submission_count
       - talk-type
       - audience_level
       - duration
-      - demo_required
-      - updated
       - talk_url
-      - sessionize_url
+      - tags
+      - updated
     sort:
       - property: updated
         direction: DESC
-  - type: table
-    name: Ready
-    filters:
-      and:
-        - status == "ready"
-    order:
-      - formula.talk_title
-      - talk-type
-      - audience_level
-      - duration
-      - demo_required
-      - updated
-      - talk_url
-      - sessionize_url
-    sort:
-      - property: title
+      - property: formula.talk_title
         direction: ASC
+    columnSize:
+      formula.talk_title: 388
+      note.talk-type: 101
+      note.audience_level: 140
+      note.talk_url: 172

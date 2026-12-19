@@ -32,6 +32,8 @@ import re
 import sys
 from pathlib import Path
 
+from paths import DATA_DIR
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cfp import CFP, CFPFilters, apply_common_filters
 from http_cache import fetch_json as _fetch_cached_json
@@ -298,8 +300,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--out",
-        default="data",
-        help="Output directory for per-CFP markdown files (default: data).",
+        default=str(DATA_DIR),
+        help=f"Output directory for per-CFP markdown files (default: {DATA_DIR}).",
     )
     parser.add_argument(
         "--today",

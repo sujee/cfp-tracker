@@ -1,10 +1,10 @@
 # How to update the CFPs
 
 Agent-facing instructions for this code folder. Everything needed is here: no other skill or
-outside docs. The CFP notes stay in the Obsidian vault. This folder's `data/` and `archived/`
-entries are relative symlinks to `cfps/data/` and
-`cfps/archived/` in that vault. On a fresh clone they don't exist yet —
-run the two `ln -s` commands in README › Quick start first.
+outside docs. The CFP notes stay in the Obsidian vault. This folder's `cfps/` entry is a
+relative symlink to the vault's CFP folder. That folder contains `data/` for the live notes
+and `archived/` for the archive. On a fresh clone the symlink does not exist yet —
+run the `ln -s` command in README › Quick start first.
 
 **Trigger:** when the user says **“update cfps”** (launched in this folder), run this procedure.
 
@@ -14,13 +14,13 @@ launched here.
 ## Refresh the per-CFP notes
 
 ```
-uv run python src/process-all.py      # every source → data/   (uses the project venv)
+uv run python src/process-all.py      # every source → cfps/data/   (uses the project venv)
 # or, with your own python + requirements installed:  python3 src/process-all.py
 ```
 
 `src/process-all.py` runs all **enabled** sources (`INPUT_SOURCES` in `src/config_local.py`,
 which overrides the defaults in `src/config.py`; copy `src/config_local.example.py` to create it).
-Remove a source from the local list to skip it. Unmodified notes from that source stay in `data/`.
+Remove a source from the local list to skip it. Unmodified notes from that source stay in `cfps/data/`.
 A successful current CFP can take ownership from a lower-priority paused note after curation migration.
 Unknown or empty source lists fail the run. Sources: developers.events, cfp.ninja,
 PythonDeadlin.es, AgentConfs, confs.tech, adato-tracker, Open Tech CFPs, and every hand-curated
@@ -28,8 +28,8 @@ file under `input/`, except `input/archived/`. Three academic listings are avail
 
 - `src/process-developer-events.py` and the other Python sources are real files under `src/`
   in this code folder. Edit them here.
-- `--out` is the **directory** for the per-CFP notes (default `data/`). That symlink resolves
-  into the vault, whose notes are what `0-dashboard/bases/cfps.base` reads.
+- `--out` is the **directory** for the per-CFP notes (default `cfps/data/`). The path resolves
+  through the `cfps` symlink into the vault, whose notes are what `0-dashboard/bases/cfps.base` reads.
 - Omit `--today` for a normal refresh. Use `--today YYYY-MM-DD` to reproduce a past run.
   This date controls source filters and the note timestamps.
 - The default lookback is 90 days. Use `--months-back N` for a 30×N-day lookback.
@@ -39,7 +39,7 @@ file under `input/`, except `input/archived/`. Three academic listings are avail
   Run `uv run python src/process-all.py --help` for every option.
 - The pipeline collects every enabled source before it writes notes. A collection error stops the run.
   The reconciler then selects current CFPs. It renames revised notes and migrates state from duplicates.
-- The archiver moves eligible archive candidates through the `archived/` symlink.
+- The archiver moves eligible archive candidates through the `cfps/archived/` path.
   It removes only identical live-and-archived duplicates. Conflicting copies receive numbered
 `-collision-N.md` filenames instead of causing a refresh failure. `--no-archive` disables archiving.
   Canonical revision renames still occur.
@@ -55,7 +55,7 @@ file under `input/`, except `input/archived/`. Three academic listings are avail
 
 ## Synchronize submissions (optional)
 
-Run this command before the normal refresh after submission notes change. It reads `data/` and `submissions/` by default. Pass `--data` or `--submissions` to use other directories.
+Run this command before the normal refresh after submission notes change. It reads `cfps/data/` and `submissions/` by default. Pass `--data` or `--submissions` to use other directories.
 
 1. Set each submission note's `cfp` property to its CFP wikilink.
 2. Preview the additions:
@@ -76,17 +76,17 @@ The command reports unresolved, ambiguous, missing, and malformed references. It
 
 ## Checklist
 
-1. Be in this code folder. The scripts (`src/`), docs, and manual input live here; `data/`
-   and `archived/` are symlinks into the vault.
+1. Be in this code folder. The scripts (`src/`), docs, and manual input live here. The
+   `cfps/` entry is a symlink into the vault.
 2. Run the command above.
 3. Missing python3, network access, or a dependency (PyYAML, pycountry): install what is needed
    (`pip install -r requirements.txt`), re-run, and report
    what you installed.
 4. Verify before reporting back:
-   - every note under `data/` parses as valid YAML frontmatter;
+   - every note under `cfps/data/` parses as valid YAML frontmatter;
    - `event_date` is a clean `YYYY-MM-DD` (start date only, or `TBA`);
    - `event_type` is nonempty (inferred or manually curated), existing overrides survive, and every live type is allowed by `EVENT_TYPES`;
-   - per-note edits are preserved: `shortlist`, `dismissed`, `submissions`, and the `## Notes` body;
+   - per-note edits are preserved: `priority`, `status`, `submissions`, and the `## Notes` body;
    - the note count is plausible for the sources — it drifts as upstream revises deadlines, so
      report what you actually got, do not force old numbers.
 5. Report the new note count, the path, and anything suspicious. The summary's source × event-type
@@ -110,20 +110,20 @@ tests for the new behaviour**:
 ## Archived notes
 
 A refresh writes only the notes that the sources still carry. The archiver moves an untouched
-note into `archived/` when no source produced it during the run, unless retention protects it.
+note into `cfps/archived/` when no source produced it during the run, unless retention protects it.
 The move preserves the same `<year>/` layout and every byte. Each live view in `cfps.base` excludes
 that folder. The **Archived** view includes it. The folder exclusion is per-view because the base's
 top-level filter ANDs with every view.
 
-The archiver checks user-curation fields before each move. It keeps the note in `data/` when it
+The archiver checks user-curation fields before each move. It keeps the note in `cfps/data/` when it
 finds any of these values:
 
-- `shortlist: true`.
+- `status: shortlisted` or `status: submitted`.
 - A nonempty `submissions` list.
 - Text in the `## Notes` body.
 - A custom frontmatter property.
 
-The `dismissed` value does not affect archiving. The registry-managed `tier` property alone does
+The `status: dismissed` value does not affect archiving. The registry-managed `tier` property alone does
 not prevent archiving. An untouched note moves with its fields and body unchanged.
 
 The full pipeline supplies its shared cutoff for rolling-window retention. An eligible note stays
@@ -132,11 +132,11 @@ type, and topic filters. A current note with the same CFP identity prevents rete
 duplicate still archives. A free-text close receives no rolling-window protection.
 
 An ordinary revision updates the existing note and moves it to its canonical path. It leaves no
-predecessor in `archived/` and adds no `replaces` entry.
+predecessor in `cfps/archived/` and adds no `replaces` entry.
 
 A duplicate merge is different. The reconciler first migrates curated state from each duplicate
 to the surviving note. The survivor's `replaces` list records every merged duplicate. A later
-refresh does not merge that duplicate again, even when `--no-archive` leaves it in `data/`.
+refresh does not merge that duplicate again, even when `--no-archive` leaves it in `cfps/data/`.
 The archiver then moves the duplicate even when it contains curated fields.
 The archiver validates every destination before the first move. An existing destination stops the
 operation without overwriting the archived note.
@@ -149,7 +149,7 @@ operation without overwriting the archived note.
   `--skip-source NAME` before archiving, so unproduced notes from absent sources stay protected.
   Use `--retain-after YYYY-MM-DD` to enable rolling-window retention for an external archive run.
 - Expected manifest files must exist. Manifest entries must use relative paths without `..`.
-- Only notes with `type: cfp` belong in `data/`. The archiver leaves other files untouched.
+- Only notes with `type: cfp` belong in `cfps/data/`. The archiver leaves other files untouched.
 - Use `python3 src/archive-orphans.py --dry-run --manifest FILE` to inspect planned moves.
 
 ## Rules
@@ -165,7 +165,7 @@ operation without overwriting the archived note.
   `curated_fields` entry it cannot honour (`event_name`, `event_date`, or a typo) on stderr.
   A blank location is also a conflict when the note has a real one. The conflict clears when
   the source matches your value or the field leaves `curated_fields`. Everything else survives a
-  refresh: `shortlist`, `dismissed`, `submissions`, the `## Notes` body, and any extra
+  refresh: `priority`, `status`, `submissions`, the `## Notes` body, and any extra
   frontmatter property you add. `topics` is cumulative:
   existing values are kept and new source values are appended (case-insensitive match — `English`
   and `english` are one value), so hand-added topics and topics removed/reordered upstream remain
@@ -227,7 +227,7 @@ operation without overwriting the archived note.
 
 ## Sources
 
-Merged into `data/`:
+Merged into `cfps/data/`:
 
 - **developers.events** — `all-cfps.json` + `all-events.json`, fetched live.
 - **cfp.ninja** — `cfp.ninja/api/v0/events` (public, no auth). Real `cfp_open_at`/`cfp_close_at`
@@ -322,7 +322,7 @@ Use `event_date_text` or `cfp_close_text` to preserve original source text.
 Read the rendered text through `event_date_value` and `cfp_close_value`.
 Native current filters own each source's cutoff behavior.
 Manual table rows therefore remain eligible without a rolling cutoff.
-Keep shortlist, dismissal, submissions, prestige, and note timestamps outside `CFP`.
+Keep priority, status, submissions, prestige, and note timestamps outside `CFP`.
 
 #### Add a source
 
@@ -358,14 +358,14 @@ Update this file and the README in the same change.
 
 ## Files in this folder
 
-- `data/<year>/` — symlink to one markdown note per CFP in the vault (the data `cfps.base` reads).
-- `archived/<year>/` — symlink to the vault's archived CFP notes.
+- `cfps/` — symlink to the vault's CFP folder; its `data/<year>/` and `archived/<year>/` hold the notes.
 - `tmp/cfps.md` — an earlier generated report; legacy/scratch in the excluded `tmp/`.
 - `README.md` — what this folder is, and the source list.
 - `INSTRUCTIONS.md` — this file: the procedure.
 - `AGENTS.md` — the "why": data shapes, note shape, pitfalls, verification.
 - `src/process-all.py` — collects enabled sources, reconciles notes, then archives orphans.
-  A failed source stops the run before note writes. Skipped sources' notes stay in `data/`.
+  A failed source stops the run before note writes. Skipped sources' notes stay in `cfps/data/`.
+- `src/paths.py` — repo-relative note folders (`cfps/data`, `cfps/archived`), shared by the CLI defaults.
 - `src/cfp.py` — typed CFP model, explicit filters, date handling, and common filtering.
 - `src/source_api.py` — source protocol, runtime context, typed collection, and multi-source coordinator.
 - `src/sources.py` — source registry and eager or lazy source construction.
@@ -382,7 +382,7 @@ Update this file and the README in the same change.
 - `src/archive-orphans.py` — archives orphans while retaining eligible notes inside the rolling window.
 - `src/watchlist.py` — parses explicit checklist bullets and discovers a conference site's own CFP link; extracts only stated dates/metadata.
 - `src/normalize-data.py` — one-off pass to re-emit existing notes to the current shape.
-- `src/check-links.py` — checks event and CFP URLs under `data/`.
+- `src/check-links.py` — checks event and CFP URLs under `cfps/data/`.
   It accepts a legacy Markdown report too. Only 404 and 410 responses count as dead links.
   Dead links return 1. Unreadable notes return 2 because verification is incomplete.
 - `src/sync-submission-links.py` — appends missing submission wikilinks from submission notes' `cfp`

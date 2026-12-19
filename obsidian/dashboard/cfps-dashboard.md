@@ -16,8 +16,7 @@ TABLE WITHOUT ID
   length(rows) AS "Events"
 FROM "cfps/data"
 WHERE type = "cfp"
-  AND !contains(file.folder, "template")
-  AND !dismissed
+  AND status != "dismissed"
   AND country
 GROUP BY country
 SORT length(rows) DESC
@@ -36,8 +35,7 @@ TABLE WITHOUT ID
   length(rows) AS "Events"
 FROM "cfps/data"
 WHERE type = "cfp"
-  AND !contains(file.folder, "template")
-  AND !dismissed
+  AND status != "dismissed"
   AND topics
 FLATTEN topics AS topic
 GROUP BY topic
@@ -54,8 +52,7 @@ TABLE WITHOUT ID
   length(rows) AS "Events"
 FROM "cfps/data"
 WHERE type = "cfp"
-  AND !contains(file.folder, "template")
-  AND !dismissed
+  AND status != "dismissed"
   AND event_date
 GROUP BY dateformat(event_date, "yyyy-MM") AS month
 SORT month DESC

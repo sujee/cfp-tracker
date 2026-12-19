@@ -41,7 +41,7 @@ attribution.
 
 ### Note paths
 
-The pipeline writes one note per CFP at `data/<year>/<close-date>_<name>.md`.
+The pipeline writes one note per CFP at `cfps/data/<year>/<close-date>_<name>.md`.
 
 - `<year>` comes from `cfp_close`, then `event_date`.
 - `<close-date>` is the `cfp_close` value, or the event date when the source gives no close date.
@@ -68,8 +68,8 @@ topics: [cloud-native, artificial-intelligence, infrastructure, platform-enginee
 event_url: https://www.cloudnative.ai
 cfp_url: https://sessionize.com/cloud-native-summit-europe-2026/
 source: open-tech-cfps
-shortlist: false
-dismissed: false
+priority: Unassigned
+status: new
 submissions: []
 created: 2026-11-02T00:00:00
 updated: 2026-11-12T00:00:00
@@ -98,8 +98,11 @@ _Add notes here._
 | `event_url` | source | Conference site. The pipeline removes tracking parameters. |
 | `cfp_url` | source | Submission page. The pipeline removes tracking parameters. |
 | `source` | source | Source name from the registry. |
-| `shortlist` | you | Marks an event you want. Kept across refreshes. |
-| `dismissed` | you | Hides an event from live views. Kept across refreshes. |
+| `priority` | you | `P0` must consider, `P1` strong candidate, `P2` potentially interesting, `P3` low relevance, `Unassigned` not yet evaluated. Kept across refreshes. |
+| `status` | you | `new`, `shortlisted`, `dismissed`, or `submitted`. Kept across refreshes. |
+| `priority_reason` | you | Optional. One line on why you chose the priority. |
+| `evaluated_by` | you | Optional. Who set the priority and status. |
+| `evaluated_date` | you | Optional. `YYYY-MM-DD` of the last evaluation. |
 | `submissions` | you | Wiki links to your talk submissions. |
 | `curated_fields` | you | Source fields that your value owns. |
 | `created` | pipeline | First time the note appeared. Never changes. |
@@ -112,9 +115,10 @@ _Add notes here._
 
 The refresh rebuilds every source field. It keeps everything else:
 
-- `shortlist`, `dismissed`, `submissions`, `curated_fields`.
+- `priority`, `status`, `priority_reason`, `evaluated_by`, `evaluated_date`.
+- `submissions`, `curated_fields`.
 - The `## Notes` body.
-- Any extra frontmatter key you add, such as `priority` or `contact`.
+- Any extra frontmatter key you add, such as `contact`.
 
 A note rewrites only when a source value actually changed. An unchanged refresh leaves the
 file and its modification time alone.
@@ -169,7 +173,7 @@ to a default.
 
 | Setting | Default | Effect |
 |---|---|---|
-| `INPUT_SOURCES` | Eight general sources | Sources to fetch. Remove a source to skip it. Its notes stay in `data/`. Academic sources are opt-in. |
+| `INPUT_SOURCES` | Eight general sources | Sources to fetch. Remove a source to skip it. Its notes stay in `cfps/data/`. Academic sources are opt-in. |
 | `CONFS_TECH_TOPICS` | `devops`, `opensource`, `python`, `ai` | Topic files to read from confs.tech. `general` is always included. An empty set reads every topic. |
 | `EVENT_TYPES` | `conference`, `summit`, `workshop` | Event types to keep. The pipeline archives the other notes. |
 | `EVENT_TYPE_KEYWORDS` | Meetup, summit, workshop, hackathon, webinar aliases | Name patterns used to infer `event_type`. Order sets precedence. |
@@ -198,9 +202,9 @@ uv run python src/process-all.py
 
 | Option | Default | Effect |
 |---|---|---|
-| `--out DIR` | `data` | Notes directory. |
+| `--out DIR` | `cfps/data` | Notes directory. |
 | `--input DIR` | `input` | Directory for manual input files. |
-| `--archive DIR` | `archived` beside `--out` | Archive directory. |
+| `--archive DIR` | `cfps/archived` (beside `--out`) | Archive directory. |
 | `--no-archive` | off | Do not archive any note. Canonical revision renames still occur. |
 | `--today YYYY-MM-DD` | Today | Run date. Reproduces a past run. |
 | `--months-back N` | `3` | Source window and archive retention in 30-day units. The default is 90 days. |
@@ -222,7 +226,7 @@ allow archiving.
 | `src/check-links.py PATH [--only TEXT] [--workers N] [--timeout S]` | Check CFP and event URLs. Only `404` and `410` count as dead. |
 | `src/normalize-data.py [--data DIR]` | Re-emit existing notes in the current shape. Safe to repeat. |
 | `src/apply-prestige.py [--data DIR] [--list FILE] [--check]` | Stamp `tier` from the ranking table. `--check` writes nothing. |
-| `src/sync-submission-links.py [--data DIR] [--submissions DIR] [--check]` | Add missing submission wikilinks to CFP notes. Defaults are `data` and `submissions`. `--check` writes nothing. |
+| `src/sync-submission-links.py [--data DIR] [--submissions DIR] [--check]` | Add missing submission wikilinks to CFP notes. Defaults are `cfps/data` and `submissions`. `--check` writes nothing. |
 | `src/archive-orphans.py [--data DIR] [--archive DIR] [--dry-run] [--json]` | Move notes that no source produces. `--skip-source NAME` protects one source. `--retain-after YYYY-MM-DD` enables rolling-window retention. |
 
 Each source also has a standalone adapter, for example
@@ -233,7 +237,7 @@ treats every other source as paused.
 
 Each submission note must use `type: submission` or `type: talk-submission`. Its `cfp` property must contain a CFP wikilink. A list of CFP wikilinks also works.
 
-The command reads `data/` and `submissions/` by default. Pass `--data` or `--submissions` to use other directories.
+The command reads `cfps/data/` and `submissions/` by default. Pass `--data` or `--submissions` to use other directories.
 
 Preview additions with:
 
@@ -249,7 +253,7 @@ uv run python src/sync-submission-links.py
 
 The command follows these rules:
 
-- Scan CFP notes below `--data`. The default is `data`.
+- Scan CFP notes below `--data`. The default is `cfps/data`.
 - Resolve filename and path wikilinks, including aliases, headings, and optional `.md` extensions.
 - Keep every existing `submissions` entry and append only missing links in deterministic order.
 - Change only `submissions` when a CFP gains links. Do not change submission notes or CFP timestamps.
@@ -267,24 +271,26 @@ The [`obsidian/dashboard/`](../obsidian/dashboard/) folder contains these assets
 | Asset | Contents |
 |---|---|
 | [`cfps.base`](../obsidian/dashboard/cfps.base) | CFP discovery and tracking views. |
-| [`talks.base`](../obsidian/dashboard/talks.base) | All talks and ready talks. |
-| [`submissions.base`](../obsidian/dashboard/submissions.base) | All submissions, pending reviews, and accepted submissions. |
+| [`talks.base`](../obsidian/dashboard/talks.base) | Talk catalog and its submission count. |
+| [`talk-submissions.base`](../obsidian/dashboard/talk-submissions.base) | Submissions by status, with event fields resolved through the linked CFP. |
 | [`cfps-dashboard.md`](../obsidian/dashboard/cfps-dashboard.md) | Dataview CFP summary tables. |
 
 Copy the assets you use into the vault. The bases need the Obsidian Bases core plugin. The dashboard needs the Dataview plugin.
 
-`talks.base` filters notes with `type: talk`. `submissions.base` supports `type: submission` and `type: talk-submission`.
+`talks.base` filters notes with `type: talk`. `talk-submissions.base` reads notes with
+`type: talk-submission` and resolves event name, date, location, and deadline through each
+note's `cfp` link.
 
 ### CFP views
 
 | Group | Views |
 |---|---|
-| Find | Search, All, Recently Updated, Prestigious, Short listed, Submitted, Conflicts |
+| Find | Search, All, Recently Updated, Prestigious, Shortlisted, Submitted, Conflicts |
 | Time | Upcoming (> today), Upcoming (> -30 days), Closed (90d) |
 | Place | Location - My Country, Outside My Country, Online, My Local Area |
 | Hidden | Dismissed, Archived |
 
-Most groups have a `(+dismissed)` and a `(-dismissed)` variant. Short listed and
+Most groups have a `(+dismissed)` and a `(-dismissed)` variant. Shortlisted and
 Submitted show both kinds of note.
 
 ### CFP formulas
@@ -293,11 +299,12 @@ Submitted show both kinds of note.
 
 | Formula | Purpose |
 |---|---|
-| `data_dir`, `archived_dir` | Note folders. The match is a path suffix, so a nested vault works. |
+| `data_dir`, `archived_dir` | Note folders, set to `cfps/data/` and `cfps/archived/`. The match is a path suffix, so a nested vault works. |
 | `my_country` | Country value used by the My Country views. |
 | `is_local_area` | List of `location.contains(...)` clauses for the local views. |
 | `is_in_data`, `is_archived` | Folder tests. |
-| `is_dismissed`, `is_live` | Dismissal tests. Every paired view uses these. |
+| `is_dismissed`, `is_live` | `status == "dismissed"` tests. Every paired view uses these. |
+| `is_priority`, `is_open` | Priority and open-status tests. |
 | `is_prestigious` | `tier == 1` or `tier == 2`. |
 | `cfp_title` | Link to the note, with the event name as the text. |
 | `submission_count` | Number of entries in `submissions`. |
@@ -338,21 +345,23 @@ parsed close before `--today`. With `--today`, a past run is reproducible.
 
 ## Archiving
 
-A refresh moves a note to `archived/` when no current source produces it and no protection applies.
+A refresh moves a note to `cfps/archived/` when no current source produces it and no protection applies.
 
-A note stays in `data/` when it has any of these:
+A note stays in `cfps/data/` when it has any of these:
 
-- `shortlist: true`.
+- `status: shortlisted` or `status: submitted`.
 - An entry in `submissions`.
 - Body notes you wrote.
 - Extra frontmatter keys you added.
 
-Rolling-window retention also keeps an eligible source-missing note in `data/`. Its ISO
+The `status: dismissed` value does not protect a note. A `status: new` note archives when no source produces it.
+
+Rolling-window retention also keeps an eligible source-missing note in `cfps/data/`. Its ISO
 `cfp_close` must be on or after the shared cutoff. The note must pass configured name, type, and
 topic filters. A current note with the same CFP identity prevents retention. Merged duplicates
 still archive. A free-text close receives no rolling-window protection.
 
-A `tier` alone does not keep a note in `data/`. A moved file keeps its bytes. Identical live-and-archived
+A `tier` alone does not keep a note in `cfps/data/`. A moved file keeps its bytes. Identical live-and-archived
 duplicates collapse by deleting only the live duplicate. Conflicting copies receive numbered `-collision-N.md` filenames. `--no-archive` disables the stage. Dry runs never delete duplicates.
 
 ## Troubleshooting
@@ -360,7 +369,7 @@ duplicates collapse by deleting only the live duplicate. Conflicting copies rece
 | Symptom | Cause | Fix |
 |---|---|---|
 | The run prints `source failed before note writes` | Network or source format change. | Check the URL in `cfps-sources.md`, then retry with the cache or `--offline`. |
-| No notes appear in `data/` | Configuration error, missing symlink, or empty cache with `--offline`. | Read the error line. Check `ls -l data`. |
+| No notes appear in `cfps/data/` | Configuration error, missing symlink, or empty cache with `--offline`. | Read the error line. Check `ls -l cfps`. |
 | A note shows `conflict: true` | Your curated value differs from the source. | Keep it, or remove the field from `curated_fields`. |
 | `event_type` is wrong | The pipeline infers the type once, then keeps it. | Edit the note, or add an alias to `EVENT_TYPE_KEYWORDS` before the first write. |
 | A source produced nothing | The source is missing from `INPUT_SOURCES`. | Add the name. |
@@ -426,6 +435,7 @@ of the downloaded data. Any change under `src/` must keep the suite passing.
 | Path | Contents |
 |---|---|
 | `src/process-all.py` | The refresh entry point. |
+| `src/paths.py` | Repo-relative note folders shared by the CLI defaults. |
 | `src/cfp.py` | Typed CFP model, filters, and date handling. |
 | `src/source_api.py` | Source protocol, runtime context, collection, and coordinator. |
 | `src/sources.py` | Source registry, priorities, and source construction. |
@@ -436,7 +446,7 @@ of the downloaded data. Any change under `src/` must keep the suite passing.
 | `src/process-*.py` | One source class and standalone CLI per registered source. |
 | `src/check-links.py` | URL checker for note directories. |
 | `src/prestige.py`, `src/apply-prestige.py` | Ranking table parser and stamper. |
-| `data/`, `archived/` | Symlinks into the Obsidian vault. |
+| `cfps/` | Symlink to the Obsidian vault CFP folder, which holds `data/` and `archived/`. |
 | `obsidian/dashboard/` | CFP, talk, and submission bases plus the CFP dashboard. |
 | `obsidian/templates/` | CFP, talk, and submission templates. |
 | `obsidian/talks/`, `obsidian/submissions/` | Example talk and submission notes. |

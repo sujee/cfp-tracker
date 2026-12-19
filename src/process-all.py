@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from cfp import CFPFilters
+from paths import ARCHIVE_DIR, DATA_DIR
 from reconcile import reconcile_cfps
 from source_api import SourceContext, get_cfps
 from source_filters import ignored_topics
@@ -232,12 +233,14 @@ def print_summary(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Collect, reconcile, and archive CFP notes.")
-    ap.add_argument("--out", default="data")
+    ap.add_argument(
+        "--out", default=str(DATA_DIR), help=f"Live notes directory (default: {DATA_DIR})."
+    )
     ap.add_argument("--input", default="input")
     ap.add_argument(
         "--archive",
         default=None,
-        help="Archive destination (default: 'archived' beside --out).",
+        help=f"Archive destination (default: 'archived' beside --out, i.e. {ARCHIVE_DIR}).",
     )
     ap.add_argument(
         "--no-archive",

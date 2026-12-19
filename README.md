@@ -49,8 +49,8 @@ Click a thumbnail to open the video or a full-size screenshot.
       <br><b>Upcoming</b><br><sub>Open CFPs, nearest deadline first</sub>
     </td>
     <td align="center" width="33%">
-      <a href="images/short-list-1.png"><img src="images/short-list-1.png" width="260" alt="Short listed view: eight shortlisted conferences with tier, close date, location, and topics"></a>
-      <br><b>Short listed</b><br><sub>Your picks, in one view</sub>
+      <a href="images/short-list-1.png"><img src="images/short-list-1.png" width="260" alt="Shortlisted view: eight shortlisted conferences with tier, close date, location, and topics"></a>
+      <br><b>Shortlisted</b><br><sub>Your picks, in one view</sub>
     </td>
     <td align="center" width="33%">
       <a href="images/refresh-cfps-1.png"><img src="images/refresh-cfps-1.png" width="260" alt="Terminal output of process-all.py: sources collected, per-source found and updated counts, and totals"></a>
@@ -80,10 +80,11 @@ Optional:
 git clone git@github.com:sujee/cfp-tracker.git
 cd cfp-tracker
 
-# Link the note folders to your Obsidian vault.
-ln -s /path/to/your-vault/cfps/data data
-ln -s /path/to/your-vault/cfps/archived archived
+# Link the CFP folder to your Obsidian vault.
+ln -s /path/to/your-vault/cfps cfps
 ```
+
+The vault's `cfps/` folder holds `data/` for the live notes and `archived/` for the archive.
 
 ### 2 - Python setup
 
@@ -162,8 +163,8 @@ topics: [ai, cloud]
 event_url: https://example.com
 cfp_url: https://example.com/cfp
 source: developers.events
-shortlist: false
-dismissed: false
+priority: Unassigned
+status: new
 submissions: []
 created: 2026-11-02T00:00:00
 updated: 2026-11-12T00:00:00
@@ -182,15 +183,15 @@ rules that decide which values survive a refresh.
 The [`obsidian/dashboard/`](obsidian/dashboard/) folder contains these assets:
 
 - [`cfps.base`](obsidian/dashboard/cfps.base): CFP discovery and tracking.
-- [`talks.base`](obsidian/dashboard/talks.base): Talk catalog and status views.
-- [`submissions.base`](obsidian/dashboard/submissions.base): Submission deadlines and status views.
+- [`talks.base`](obsidian/dashboard/talks.base): Talk catalog with a submission count.
+- [`talk-submissions.base`](obsidian/dashboard/talk-submissions.base): Submission pipeline by status, with event fields read from the linked CFP.
 - [`cfps-dashboard.md`](obsidian/dashboard/cfps-dashboard.md): CFP summary tables.
 
 Copy the assets you use into your vault.
 
 The bases require Obsidian Bases (included with Obsidian core). The dashboard requires the Dataview plugin.
 
-The CFP base reads notes from `data/`. Its archive views read notes from `archived/`. If your notes use different folders, update the paths in `cfps.base` and `cfps-dashboard.md`.
+The CFP base reads notes from the `data/` folder inside `cfps/`. Its archive views read the `archived/` folder. If your notes use different folders, update `formula.data_dir` and `formula.archived_dir` in `cfps.base`, and the `FROM` path in `cfps-dashboard.md`.
 
 Personalize the location views in the `formulas` section of `cfps.base`:
 
@@ -201,12 +202,12 @@ Personalize the location views in the `formulas` section of `cfps.base`:
 
 1. Refresh the CFPs with `uv run python src/process-all.py`.
 2. Open **Upcoming** view in Obsidian base (`cfps.base`) to find open CFPs.
-3. Set `shortlist: true` for interesting events.
-4. Set `dismissed: true` to hide an event from live views.
+3. Set `status: shortlisted` for interesting events.
+4. Set `status: dismissed` to hide an event from live views.
 5. Add wiki links to `submissions` after you submit a talk. Run
    [submission synchronization](#synchronize-submissions) to add them from your submission notes.
 
-Most views let you include or exclude dismissed notes.
+Use `priority` to rank an event (`P0` to `P3`, or `Unassigned`). Most views let you include or exclude dismissed notes.
 
 ## Synchronize submissions
 
@@ -218,7 +219,7 @@ cfp: "[[2026-11-10_pytorch-day-2026]]"
 status: submitted
 ```
 
-The command reads `data/` and `submissions/` by default. Pass `--data` or `--submissions` to use other directories.
+The command reads `cfps/data/` and `submissions/` by default. Pass `--data` or `--submissions` to use other directories.
 
 Preview the additions:
 
@@ -241,7 +242,7 @@ The submission's `cfp` link and the CFP's `submissions` links support navigation
 Since the CFPs are saved as local markdown files, you can use an Agent to analyze them
 
 ```bash
-cd   cfps
+cd   /path/to/your-vault/cfps/data
 ```
 
 Start your agent and ask questions such as:
@@ -252,7 +253,7 @@ Start your agent and ask questions such as:
 
 [`prestige.md`](prestige.md) assigns optional reputation tiers. Tier 1 means flagship, tier 2 means major, and tier 3 means notable. The refresh adds these tiers to matching notes.
 
-A tier describes the conference. Your shortlist describes your interest.
+A tier describes the conference. Your `priority` and `status` describe your interest.
 
 ```bash
 # Report prestige matches without changing notes.

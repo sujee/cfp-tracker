@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -209,6 +210,34 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(len(contexts), 1)
         self.assertEqual(contexts[0].close_on_or_after, datetime.date(2026, 8, 17))
 
+    def test_default_output_and_archive_folders_are_under_cfps(self) -> None:
+        (self.root / "input").mkdir()
+        archived = mock.Mock(return_value=[])
+        cfp = sample_cfp()
+
+        previous = os.getcwd()
+        os.chdir(self.root)
+        try:
+            argv = ["process-all.py", "--today", "2026-11-15", "--no-prestige"]
+            with mock.patch.object(config, "INPUT_SOURCES", ["developers.events"]):
+                self.assertEqual(
+                    self.run_main(
+                        argv,
+                        get_cfps=mock.Mock(side_effect=collected(cfp)),
+                        _archive_orphans=archived,
+                    ),
+                    0,
+                )
+        finally:
+            os.chdir(previous)
+
+        data_dir = self.root / "cfps/data"
+        self.assertEqual(archived.call_args.args[0], data_dir.resolve())
+        self.assertEqual(
+            archived.call_args.args[1], (self.root / "cfps/archived").resolve()
+        )
+        self.assertTrue(writer.note_path(data_dir, cfp).is_file())
+
     def test_archiver_receives_the_90_day_retention_cutoff(self) -> None:
         archived = mock.Mock(return_value=[])
         argv = self.argv("--today", "2026-11-15")
@@ -293,7 +322,7 @@ class PipelineTest(unittest.TestCase):
         old_path = writer.note_path(self.data, original)
         old_path.write_text(
             old_path.read_text(encoding="utf-8")
-            .replace("shortlist: false", "shortlist: true")
+            .replace("status: new", "status: shortlisted")
             .replace("_Add notes here._", "Keep these notes."),
             encoding="utf-8",
         )
@@ -311,7 +340,7 @@ class PipelineTest(unittest.TestCase):
         self.assertTrue(new_path.is_file())
         self.assertFalse(self.archive.exists())
         fm, body = writer._read_frontmatter(new_path)
-        self.assertTrue(fm["shortlist"])
+        self.assertEqual(fm["status"], "shortlisted")
         self.assertIn("Keep these notes.", body)
         self.assertNotIn("replaces", fm)
         self.assertEqual(writer._as_str(fm["created"]), "2026-11-01T00:00:00")

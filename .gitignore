@@ -7,9 +7,9 @@ venv/
 __pycache__/
 *.py[cod]
 
-# Root symlinks to the Obsidian vault. Example notes under obsidian/ remain trackable.
-/data
-/archived
+# Root symlink to the Obsidian vault CFP folder (holds data/ and archived/).
+# Example notes under obsidian/ remain trackable.
+/cfps
 /submissions
 
 # Obsidian application state

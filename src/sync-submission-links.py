@@ -29,6 +29,7 @@ from cfp_writer import (  # noqa: E402
     _read_submissions,
     set_property,
 )
+from paths import DATA_DIR  # noqa: E402
 
 SUBMISSION_TYPES = {"submission", "talk-submission"}
 READ_ERRORS = (FrontmatterError, OSError, UnicodeError)
@@ -227,7 +228,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Add missing submission wikilinks to their referenced CFP notes."
     )
-    parser.add_argument("--data", default="data", help="CFP notes directory (default: data).")
+    parser.add_argument(
+        "--data", default=str(DATA_DIR), help=f"CFP notes directory (default: {DATA_DIR})."
+    )
     parser.add_argument(
         "--submissions",
         default="submissions",

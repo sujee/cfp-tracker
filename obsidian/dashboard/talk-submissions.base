@@ -1,0 +1,119 @@
+filters:
+  and:
+    - file.ext == "md"
+    - type == "talk-submission"
+    - '!file.path.startsWith("templates/")'
+formulas:
+  submission_title: link(file.path, if(title, title, file.name))
+  cfp_file: if(cfp, cfp.asFile(), null)
+  event_name: if(formula.cfp_file, if(formula.cfp_file.properties["event_name"], formula.cfp_file.properties["event_name"], note.event_name), note.event_name)
+  event_date: if(formula.cfp_file, if(formula.cfp_file.properties["event_date"], formula.cfp_file.properties["event_date"], note.event_date), note.event_date)
+  location: if(formula.cfp_file, if(formula.cfp_file.properties["location"], formula.cfp_file.properties["location"], note.location), note.location)
+  deadline: if(formula.cfp_file, if(formula.cfp_file.properties["deadline"], formula.cfp_file.properties["deadline"], note.deadline), note.deadline)
+properties:
+  formula.submission_title:
+    displayName: Submission
+  talk:
+    displayName: Talk
+  status:
+    displayName: Status
+  submitted_date:
+    displayName: Submitted
+  formula.deadline:
+    displayName: Deadline
+  formula.event_date:
+    displayName: Event Date
+  formula.event_name:
+    displayName: Event
+  formula.location:
+    displayName: Location
+  submission_url:
+    displayName: URL
+  cfp:
+    displayName: CFP
+views:
+  - type: table
+    name: All Submissions
+    order:
+      - submitted_date
+      - formula.submission_title
+      - status
+      - talk
+      - formula.event_name
+      - formula.event_date
+      - formula.location
+      - cfp
+    sort:
+      - property: submitted_date
+        direction: DESC
+      - property: formula.deadline
+        direction: ASC
+    columnSize:
+      formula.submission_title: 314
+      formula.event_name: 154
+  - type: table
+    name: Considering
+    filters:
+      and:
+        - status == "considering"
+    order:
+      - formula.deadline
+      - formula.submission_title
+      - talk
+      - formula.event_name
+      - formula.event_date
+      - formula.location
+      - submission_url
+      - cfp
+    sort:
+      - property: formula.deadline
+        direction: ASC
+  - type: table
+    name: Pending Review
+    filters:
+      and:
+        - status == "submitted"
+    order:
+      - submitted_date
+      - formula.submission_title
+      - talk
+      - formula.event_name
+      - formula.event_date
+      - formula.location
+      - submission_url
+      - cfp
+    sort:
+      - property: submitted_date
+        direction: DESC
+  - type: table
+    name: Accepted
+    filters:
+      and:
+        - status == "accepted"
+    order:
+      - formula.event_date
+      - formula.event_name
+      - formula.location
+      - talk
+      - formula.submission_title
+      - submitted_date
+      - cfp
+    sort:
+      - property: formula.event_date
+        direction: ASC
+  - type: table
+    name: Rejected
+    filters:
+      and:
+        - status == "rejected"
+    order:
+      - submitted_date
+      - formula.submission_title
+      - talk
+      - formula.event_name
+      - formula.event_date
+      - formula.location
+      - cfp
+    sort:
+      - property: submitted_date
+        direction: DESC

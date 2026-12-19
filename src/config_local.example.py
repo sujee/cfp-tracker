@@ -33,7 +33,7 @@ INPUT_SOURCES = [
 # Manual input processes every file below input/ except input/archived/.
 # Remove "manual" from INPUT_SOURCES to disable manual input.
 
-# Event types retained in data/. Others are skipped and their notes archived.
+# Event types retained in cfps/data/. Others are skipped and their notes archived.
 EVENT_TYPES = [
     "conference",
     "summit",

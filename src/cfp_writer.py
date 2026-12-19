@@ -40,6 +40,14 @@ except ImportError:  # pragma: no cover - when src/ is not already on sys.path
 NOTES_HEADING = "## Notes"
 NOTES_PLACEHOLDER = "_Add notes here._"
 
+# User-owned research state, matching the CFP template. ``priority`` ranks an
+# event; ``status`` records the decision. New notes start unranked and unreviewed.
+DEFAULT_PRIORITY = "Unassigned"
+DEFAULT_STATUS = "new"
+# Statuses that mean the user has chosen to pursue the CFP. Archiving keeps such
+# a note even when no source carries it any more.
+TRACKED_STATUSES = frozenset({"shortlisted", "submitted"})
+
 EVENT_TYPES = (
     "conference",
     "meetup",
@@ -148,8 +156,8 @@ def _event_type_included(value: str) -> bool:
 
 # Frontmatter properties that are regenerated from the upstream row. ``upsert``
 # compares these one by one against the existing note and skips the write when
-# all of them already match, so a user's edits to the body, ``shortlist`` /
-# ``submissions``, or any extra frontmatter survive an unchanged refresh.
+# all of them already match, so a user's edits to the body, ``priority`` /
+# ``status``, ``submissions``, or any extra frontmatter survive an unchanged refresh.
 SOURCE_SCALAR_FIELDS = (
     "event_name",
     "event_date",
@@ -341,8 +349,8 @@ KNOWN_FM_KEYS = {
     "event_url",
     "cfp_url",
     "source",
-    "shortlist",
-    "dismissed",
+    "priority",
+    "status",
     "submissions",
     # Pipeline timestamps. ``created`` is the note's first-seen timestamp, set
     # once and kept; ``updated`` is bumped to the run timestamp whenever the
@@ -366,6 +374,10 @@ KNOWN_FM_KEYS = {
     "name",
     "submission",
     "conf_date",
+    # ``shortlist`` and ``dismissed`` predate the single ``status`` field. The
+    # writer reads them once, maps them to ``status``, and drops them.
+    "shortlist",
+    "dismissed",
     # Superseded by the ``## Conflict`` section. Kept here so an existing note
     # drops the property on its next rewrite instead of preserving it as custom
     # metadata.
@@ -517,6 +529,31 @@ def _as_bool(value) -> bool:
     if isinstance(value, bool):
         return value
     return _as_str(value).strip().lower() in ("true", "yes", "on", "1")
+
+
+def _user_state(fm: dict) -> tuple[str, str]:
+    """Return the note's user-owned ``(priority, status)``.
+
+    A note that predates the ``status`` field carries ``shortlist`` and
+    ``dismissed`` flags instead. Those flags migrate once: ``dismissed: true``
+    becomes ``status: dismissed`` and ``shortlist: true`` becomes
+    ``status: shortlisted``. A missing priority starts as ``Unassigned``.
+    """
+    priority = _as_str(fm.get("priority")).strip() or DEFAULT_PRIORITY
+    status = _as_str(fm.get("status")).strip()
+    if not status:
+        status = DEFAULT_STATUS
+        if _as_bool(fm.get("dismissed")):
+            status = "dismissed"
+        elif _as_bool(fm.get("shortlist")):
+            status = "shortlisted"
+    return priority, status
+
+
+def has_tracked_status(fm: dict) -> bool:
+    """True when the user's status keeps an unproduced note live."""
+    _, status = _user_state(fm)
+    return status.casefold() in TRACKED_STATUSES
 
 
 # The pipeline stamps ``created``/``updated`` as ISO timestamps. A stamp is
@@ -765,8 +802,8 @@ def _extra_frontmatter_lines(text: str) -> list[str]:
 
 def _render(
     row: dict,
-    shortlist: str,
-    dismissed: str,
+    priority: str,
+    status: str,
     submissions: list,
     notes: str,
     created: str,
@@ -800,8 +837,8 @@ def _render(
         f"event_url: {_yaml_str(row.get('event_url', ''))}",
         f"cfp_url: {_yaml_str(row.get('cfp_url', ''))}",
         f"source: {_yaml_str(row.get('source', ''))}",
-        f"shortlist: {shortlist}",
-        f"dismissed: {dismissed}",
+        f"priority: {_yaml_str(priority)}",
+        f"status: {_yaml_str(status)}",
         f"submissions: {_yaml_list(submissions)}",
         f"created: {_yaml_date(_stamp_str(created))}",
         f"updated: {_yaml_date(_stamp_str(updated))}",
@@ -964,7 +1001,7 @@ def _source_props_match(fm: dict, row: dict) -> bool:
 
     Compares the scalar fields and the list fields (:data:`LIST_FIELDS`)
     semantically — YAML-normalised, so quoting or block-vs-flow formatting never
-    forces a rewrite. Anything the source does not own — the body, ``shortlist``,
+    forces a rewrite. Anything the source does not own — the body, ``priority``,
     ``submissions``, or extra frontmatter — is deliberately ignored.
     """
     if not fm:
@@ -1059,8 +1096,10 @@ def upsert(
     once set; ``updated`` advances to *today* only when a source change rewrites
     the note. A missing/garbled stamp back-fills without counting as an update
     (``updated`` mirrors ``created``), so existing notes start with both equal.
-    A missing ``dismissed`` flag similarly back-fills to ``false`` without
-    advancing valid stamps; an existing flag is preserved across rewrites.
+    A missing ``priority`` or ``status`` back-fills to ``Unassigned`` or
+    ``new`` without advancing valid stamps; user values are preserved across
+    rewrites, and a legacy ``shortlist``/``dismissed`` flag migrates to
+    ``status`` once.
 
     ``"skipped"`` means this row deliberately wrote nothing because its name
     matches ``config.IGNORE_NAMES``, its resolved ``event_type`` is excluded by
@@ -1192,7 +1231,10 @@ def upsert(
         and previous_path == path
         and "name" not in fm
         and event_type_set
-        and "dismissed" in fm
+        and "priority" in fm
+        and "status" in fm
+        and "shortlist" not in fm
+        and "dismissed" not in fm
         and _valid_stamp(fm.get("created"))
         and _valid_stamp(fm.get("updated"))
         and path.relative_to(data_dir).as_posix() not in _as_list(fm.get("replaces"))
@@ -1207,8 +1249,7 @@ def upsert(
         if _source_priority(owner) < _source_priority(row.get("source", "")):
             return "skipped"
 
-    shortlist = "true" if _as_bool(fm.get("shortlist")) else "false"
-    dismissed = "true" if _as_bool(fm.get("dismissed")) else "false"
+    priority, status = _user_state(fm)
     submissions = _read_submissions(fm)
     extras = _extra_frontmatter_lines(existing)
 
@@ -1255,8 +1296,8 @@ def upsert(
         path,
         _render(
             row,
-            shortlist,
-            dismissed,
+            priority,
+            status,
             submissions,
             notes,
             created,
@@ -1365,13 +1406,14 @@ def prune_lineage_reference(path: Path, target_rel: str) -> str:
     if target_rel not in replaces:
         return "unchanged"
     row = _row_from_frontmatter(fm)
+    priority, status = _user_state(fm)
     replacements = [rel for rel in replaces if rel != target_rel]
     return _write_if_changed(
         path,
         _render(
             row,
-            "true" if _as_bool(fm.get("shortlist")) else "false",
-            "true" if _as_bool(fm.get("dismissed")) else "false",
+            priority,
+            status,
             _read_submissions(fm),
             _body_and_legacy_notes(fm, body),
             _as_str(fm.get("created")),
@@ -1389,9 +1431,9 @@ def merge_curation(path: Path, predecessors, data_dir: Path) -> str:
     field a predecessor marks in ``curated_fields`` migrates when the live
     target does not own that field, so an edit made on a superseded note
     survives instead of being replaced by the target's source value. Lists,
-    flags, submissions, body notes, and previously missing custom properties
-    are combined. Repeated merges are unchanged and never advance source
-    timestamps.
+    research state, submissions, body notes, and previously missing custom
+    properties are combined. Repeated merges are unchanged and never advance
+    source timestamps.
     """
     path = Path(path)
     text = path.read_text(encoding="utf-8")
@@ -1400,8 +1442,7 @@ def merge_curation(path: Path, predecessors, data_dir: Path) -> str:
         return "unchanged"
 
     row = _row_from_frontmatter(fm)
-    shortlist = _as_bool(fm.get("shortlist"))
-    dismissed = _as_bool(fm.get("dismissed"))
+    priority, status = _user_state(fm)
     submissions = _read_submissions(fm)
     notes, conflict_text = _split_conflict_section(_body_and_legacy_notes(fm, body))
     extras = {key: value for key, value in fm.items() if key not in KNOWN_FM_KEYS}
@@ -1413,8 +1454,8 @@ def merge_curation(path: Path, predecessors, data_dir: Path) -> str:
     original = (
         list(row["topics"]),
         list(row["languages"]),
-        shortlist,
-        dismissed,
+        priority,
+        status,
         list(submissions),
         notes,
         dict(extras),
@@ -1454,8 +1495,11 @@ def merge_curation(path: Path, predecessors, data_dir: Path) -> str:
         row["languages"] = _merge_list(
             row["languages"], _casefold_list(predecessor_fm.get("languages"))
         )
-        shortlist = shortlist or _as_bool(predecessor_fm.get("shortlist"))
-        dismissed = dismissed or _as_bool(predecessor_fm.get("dismissed"))
+        predecessor_priority, predecessor_status = _user_state(predecessor_fm)
+        if priority == DEFAULT_PRIORITY and predecessor_priority != DEFAULT_PRIORITY:
+            priority = predecessor_priority
+        if status == DEFAULT_STATUS and predecessor_status != DEFAULT_STATUS:
+            status = predecessor_status
         submissions = _merge_list(submissions, _read_submissions(predecessor_fm))
         previous_notes, _previous_conflict = _split_conflict_section(
             _body_and_legacy_notes(predecessor_fm, predecessor_body)
@@ -1477,8 +1521,8 @@ def merge_curation(path: Path, predecessors, data_dir: Path) -> str:
     current = (
         row["topics"],
         row["languages"],
-        shortlist,
-        dismissed,
+        priority,
+        status,
         submissions,
         notes,
         extras,
@@ -1503,8 +1547,8 @@ def merge_curation(path: Path, predecessors, data_dir: Path) -> str:
         path,
         _render(
             row,
-            "true" if shortlist else "false",
-            "true" if dismissed else "false",
+            priority,
+            status,
             submissions,
             notes,
             created,
@@ -1520,11 +1564,11 @@ def normalize_file(path: Path, today=None) -> bool:
     """Rewrite one existing note in place to the current frontmatter shape.
 
     Drops any frontmatter ``notes`` (kept only in the body), re-quotes every
-    value safely, back-fills a missing ``event_type`` from the name and a
-    missing ``dismissed`` flag with ``false``, and re-renders the body.
-    Missing ``created``/``updated`` stamps back-fill with
-    today (or mirror the other stamp when one exists); stamps and existing event
-    types are preserved (re-emitting the shape is not a data update). Returns
+    value safely, back-fills a missing ``event_type`` from the name, and
+    migrates a legacy ``shortlist``/``dismissed`` flag to ``status``. Missing
+    ``priority``/``status``/``created``/``updated`` values back-fill with
+    their defaults. Stamps and existing event types are preserved (re-emitting
+    the shape is not a data update). Returns
     False when there is no frontmatter block or the
     block is not valid YAML.
     """
@@ -1537,8 +1581,7 @@ def normalize_file(path: Path, today=None) -> bool:
     if not fm or _as_str(fm.get("type")) != "cfp":
         return False
     row = _row_from_frontmatter(fm)
-    shortlist = "true" if _as_bool(fm.get("shortlist")) else "false"
-    dismissed = "true" if _as_bool(fm.get("dismissed")) else "false"
+    priority, status = _user_state(fm)
     submissions = _read_submissions(fm)
     notes, conflict_text = _split_conflict_section(_body_and_legacy_notes(fm, body))
     extras = _extra_frontmatter_lines(text)
@@ -1553,8 +1596,8 @@ def normalize_file(path: Path, today=None) -> bool:
         path,
         _render(
             row,
-            shortlist,
-            dismissed,
+            priority,
+            status,
             submissions,
             notes,
             created,

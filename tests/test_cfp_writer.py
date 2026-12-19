@@ -7,7 +7,7 @@ Run from the project folder:
 
 These cover the contract that a refresh only rewrites a note when the
 source-derived frontmatter properties actually change, and that user-owned
-content (body notes, ``shortlist``/``submissions``, extra frontmatter) survives.
+content (body notes, ``priority``/``status``/``submissions``, extra frontmatter) survives.
 Topics and languages are cumulative: existing values survive and new source
 values append.
 """
@@ -165,25 +165,55 @@ class TestNewAndUnchanged(WriterTestCase):
         self.assertTrue(self.path.is_file())
         self.assertEqual(self.path.parent.name, "2026")
 
-    def test_new_note_defaults_to_not_dismissed(self) -> None:
+    def test_new_note_defaults_to_unassigned_and_new(self) -> None:
         self.write_initial()
 
-        self.assertIs(self.frontmatter()["dismissed"], False)
-        self.assertIn("\ndismissed: false\n", self.path.read_text(encoding="utf-8"))
+        fm = self.frontmatter()
+        self.assertEqual(fm["priority"], "Unassigned")
+        self.assertEqual(fm["status"], "new")
+        text = self.path.read_text(encoding="utf-8")
+        self.assertIn("\npriority: Unassigned\n", text)
+        self.assertIn("\nstatus: new\n", text)
+        self.assertNotIn("shortlist", text)
+        self.assertNotIn("dismissed", text)
 
-    def test_refresh_backfills_dismissed_without_advancing_stamps(self) -> None:
+    def test_refresh_backfills_research_state_without_advancing_stamps(self) -> None:
         cw.upsert(self.data, self.row, today="2026-11-06")
-        self.edit("dismissed: false\n", "")
+        self.edit("priority: Unassigned\n", "")
+        self.edit("status: new\n", "")
 
         self.assertEqual(cw.upsert(self.data, self.row, today="2026-11-09"), "updated")
 
         fm = self.frontmatter()
-        self.assertIs(fm["dismissed"], False)
+        self.assertEqual(fm["priority"], "Unassigned")
+        self.assertEqual(fm["status"], "new")
         self.assertEqual(fm["created"], datetime.datetime(2026, 11, 6, 0, 0))
         self.assertEqual(fm["updated"], datetime.datetime(2026, 11, 6, 0, 0))
         after = self.path.read_bytes()
         self.assertEqual(cw.upsert(self.data, self.row, today="2026-11-10"), "unchanged")
         self.assertEqual(self.path.read_bytes(), after)
+
+    def test_legacy_shortlist_flag_migrates_to_status(self) -> None:
+        cw.upsert(self.data, self.row, today="2026-11-06")
+        self.edit("status: new", "shortlist: true")
+
+        self.assertEqual(cw.upsert(self.data, self.row, today="2026-11-09"), "updated")
+
+        fm = self.frontmatter()
+        self.assertEqual(fm["status"], "shortlisted")
+        self.assertNotIn("shortlist", fm)
+        self.assertEqual(fm["updated"], datetime.datetime(2026, 11, 6, 0, 0))
+
+    def test_legacy_dismissed_flag_migrates_to_status(self) -> None:
+        cw.upsert(self.data, self.row, today="2026-11-06")
+        self.edit("status: new", "dismissed: true")
+
+        self.assertEqual(cw.upsert(self.data, self.row, today="2026-11-09"), "updated")
+
+        fm = self.frontmatter()
+        self.assertEqual(fm["status"], "dismissed")
+        self.assertNotIn("dismissed", fm)
+        self.assertEqual(fm["updated"], datetime.datetime(2026, 11, 6, 0, 0))
 
     def test_rerun_with_same_data_is_unchanged_and_untouched(self) -> None:
         self.write_initial()
@@ -1039,7 +1069,7 @@ class TestCreatedUpdated(WriterTestCase):
             "cfp_close: 2026-11-30\ntopics: [microsoft, cloud, automation]\n"
             "event_url: https://powerplatform.com\n"
             "cfp_url: https://sessionize.com/power-platform-days-barcelona-2026/\n"
-            "source: developers.events\nshortlist: false\nsubmissions: []\n---\n\n"
+            "source: developers.events\npriority: Unassigned\nstatus: new\nsubmissions: []\n---\n\n"
             "## Notes\n\n_Add notes here._\n",
             encoding="utf-8",
         )
@@ -1066,7 +1096,7 @@ class TestCreatedUpdated(WriterTestCase):
             "cfp_close: 2026-11-30\ntopics: [microsoft, cloud, automation]\n"
             "event_url: https://powerplatform.com\n"
             "cfp_url: https://sessionize.com/power-platform-days-barcelona-2026/\n"
-            "source: developers.events\nshortlist: false\nsubmissions: []\n"
+            "source: developers.events\npriority: Unassigned\nstatus: new\nsubmissions: []\n"
             "created: 2025-03-04\n---\n\n## Notes\n\n_Add notes here._\n",
             encoding="utf-8",
         )
@@ -1085,7 +1115,7 @@ class TestCreatedUpdated(WriterTestCase):
             "cfp_close: 2026-11-30\ntopics: [microsoft, cloud, automation]\n"
             "event_url: https://powerplatform.com\n"
             "cfp_url: https://sessionize.com/power-platform-days-barcelona-2026/\n"
-            "source: developers.events\nshortlist: false\nsubmissions: []\n"
+            "source: developers.events\npriority: Unassigned\nstatus: new\nsubmissions: []\n"
             "updated: 2025-03-04\n---\n\n## Notes\n\n_Add notes here._\n",
             encoding="utf-8",
         )
@@ -1110,7 +1140,7 @@ class TestCreatedUpdated(WriterTestCase):
             "cfp_close: 2026-11-30\ntopics: [microsoft, cloud, automation]\n"
             "event_url: https://powerplatform.com\n"
             "cfp_url: https://sessionize.com/power-platform-days-barcelona-2026/\n"
-            "source: developers.events\nshortlist: false\nsubmissions: []\n---\n\n"
+            "source: developers.events\npriority: Unassigned\nstatus: new\nsubmissions: []\n---\n\n"
             "## Notes\n\n_Add notes here._\n",
             encoding="utf-8",
         )
@@ -1136,7 +1166,7 @@ class TestCreatedUpdated(WriterTestCase):
             "cfp_close: 2026-11-30\ntopics: [microsoft, cloud, automation]\n"
             "event_url: https://powerplatform.com\n"
             "cfp_url: https://sessionize.com/power-platform-days-barcelona-2026/\n"
-            "source: developers.events\nshortlist: false\nsubmissions: []\n"
+            "source: developers.events\npriority: Unassigned\nstatus: new\nsubmissions: []\n"
             "created: 2025-03-04\n---\n\n## Notes\n\n_Add notes here._\n",
             encoding="utf-8",
         )
@@ -1149,8 +1179,10 @@ class TestCreatedUpdated(WriterTestCase):
 class TestUserContentPreserved(WriterTestCase):
     def test_user_edits_do_not_trigger_a_rewrite(self) -> None:
         self.write_initial()
-        self.edit("shortlist: false", "shortlist: true")
-        self.edit("source: developers.events", "source: developers.events\npriority: high")
+        self.edit("status: new", "status: shortlisted")
+        self.edit(
+            "source: developers.events", "source: developers.events\npriority: P1"
+        )
         self.edit("_Add notes here._", "My own notes about this CFP.")
         edited = self.path.read_bytes()
 
@@ -1163,7 +1195,7 @@ class TestUserContentPreserved(WriterTestCase):
         self.write_initial()
         extras = (
             "source: developers.events\n"
-            "priority: high\n"
+            "priority_reason: strong lineup\n"
             "tags:\n"
             "  - speaking\n"
             "  - ai\n"
@@ -1178,45 +1210,45 @@ class TestUserContentPreserved(WriterTestCase):
         self.assertEqual(status, "updated")
         text = self.path.read_text(encoding="utf-8")
         self.assertIn("location: Barcelona, Spain", text)
-        self.assertIn("priority: high", text)
+        self.assertIn("priority_reason: strong lineup", text)
         self.assertIn("tags:\n  - speaking\n  - ai", text)
         self.assertIn("contact:\n  name: Sujee\n  slack: '@sujee'", text)
 
-    def test_shortlist_submissions_and_notes_survive_update(self) -> None:
+    def test_status_submissions_and_notes_survive_update(self) -> None:
         self.write_initial()
-        self.edit("shortlist: false", "shortlist: true")
+        self.edit("status: new", "status: shortlisted")
         self.edit("submissions: []", 'submissions: ["[[my-talk]]"]')
         self.edit("_Add notes here._", "Hello notes.")
 
         cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))
 
         fm = self.frontmatter()
-        self.assertTrue(fm["shortlist"])
+        self.assertEqual(fm["status"], "shortlisted")
         self.assertEqual(fm["submissions"], ["[[my-talk]]"])
         self.assertIn("Hello notes.", self.path.read_text(encoding="utf-8"))
 
-    def test_dismissed_flag_survives_a_genuine_update(self) -> None:
-        # ``dismissed`` is user-managed Boolean metadata. A source-driven rewrite
+    def test_dismissed_status_survives_a_genuine_update(self) -> None:
+        # ``status`` is user-managed research state. A source-driven rewrite
         # must keep it: losing it would resurrect a dismissed CFP in live views.
         self.write_initial()
-        self.edit("dismissed: false", "dismissed: true")
+        self.edit("status: new", "status: dismissed")
 
         status = cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))
 
         self.assertEqual(status, "updated")
-        self.assertTrue(self.frontmatter()["dismissed"])
-        self.assertIn("dismissed: true", self.path.read_text(encoding="utf-8"))
+        self.assertEqual(self.frontmatter()["status"], "dismissed")
+        self.assertIn("status: dismissed", self.path.read_text(encoding="utf-8"))
         self.assertEqual(cw.upsert(self.data, sample_cfp(location="Barcelona, Spain")), "unchanged")
 
-    def test_normalize_backfills_dismissed_and_preserves_true(self) -> None:
+    def test_normalize_backfills_status_and_preserves_user_value(self) -> None:
         self.write_initial()
-        self.edit("dismissed: false\n", "")
+        self.edit("status: new\n", "")
         self.assertTrue(cw.normalize_file(self.path))
-        self.assertIs(self.frontmatter()["dismissed"], False)
+        self.assertEqual(self.frontmatter()["status"], "new")
 
-        self.edit("dismissed: false", "dismissed: true")
+        self.edit("status: new", "status: submitted")
         self.assertTrue(cw.normalize_file(self.path))
-        self.assertIs(self.frontmatter()["dismissed"], True)
+        self.assertEqual(self.frontmatter()["status"], "submitted")
         after = self.path.read_bytes()
         self.assertTrue(cw.normalize_file(self.path))
         self.assertEqual(self.path.read_bytes(), after)
@@ -1230,10 +1262,13 @@ class TestUserContentPreserved(WriterTestCase):
 
     def test_normalize_preserves_extras_and_is_idempotent(self) -> None:
         self.write_initial()
-        self.edit("source: developers.events", "source: developers.events\npriority: high")
+        self.edit(
+            "source: developers.events",
+            "source: developers.events\npriority_reason: strong lineup",
+        )
         self.assertTrue(cw.normalize_file(self.path))
         after_first = self.path.read_bytes()
-        self.assertIn(b"priority: high", after_first)
+        self.assertIn(b"priority_reason: strong lineup", after_first)
         cw.normalize_file(self.path)
         self.assertEqual(self.path.read_bytes(), after_first)
 
@@ -1284,15 +1319,15 @@ class TestUserTags(WriterTestCase):
             cw._read_frontmatter(self.path)[0]["tags"], ["conference/ai", "speaking"]
         )
 
-    def test_tags_survive_next_to_shortlist_and_notes(self) -> None:
+    def test_tags_survive_next_to_status_and_notes(self) -> None:
         self.write_initial()
-        self.edit("shortlist: false", "shortlist: true\ntags: [shortlist]")
+        self.edit("status: new", "status: shortlisted\ntags: [shortlist]")
         self.edit("_Add notes here._", "Worth submitting.")
 
         cw.upsert(self.data, sample_cfp(location="Barcelona, Spain"))
 
         fm = self.frontmatter()
-        self.assertTrue(fm["shortlist"])
+        self.assertEqual(fm["status"], "shortlisted")
         self.assertEqual(fm["tags"], ["shortlist"])
         self.assertIn("Worth submitting.", self.path.read_text(encoding="utf-8"))
 
@@ -1469,7 +1504,7 @@ class TestCrossSourceDuplicateByCfpUrl(WriterTestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(
                 f"---\ntype: cfp\nname: {r.name}\nsource: developers.events\n"
-                f"cfp_url: {url}\nshortlist: false\nsubmissions: []\n---\n\n## Notes\n\n_Add notes here._\n",
+                f"cfp_url: {url}\npriority: Unassigned\nstatus: new\nsubmissions: []\n---\n\n## Notes\n\n_Add notes here._\n",
                 encoding="utf-8",
             )
         cw.reset_cfp_url_index()  # rebuild the index from what is on disk
@@ -2067,8 +2102,8 @@ class TestFrontmatterParsing(WriterTestCase):
         self.assertEqual(cw._as_str(fm["cfp_close"]), "2026-11-01")
 
     def test_bool_is_read(self) -> None:
-        fm, _ = cw._read_frontmatter_text("---\nshortlist: true\n---\n\nb\n")
-        self.assertTrue(cw._as_bool(fm["shortlist"]))
+        fm, _ = cw._read_frontmatter_text("---\nflag: true\n---\n\nb\n")
+        self.assertTrue(cw._as_bool(fm["flag"]))
 
     def test_missing_key_is_treated_as_absent(self) -> None:
         fm, _ = cw._read_frontmatter_text("---\ntype: cfp\n---\n\nb\n")
@@ -2218,30 +2253,44 @@ class TestMetadataSafety(WriterTestCase):
 
 
 class TestCfpTemplate(unittest.TestCase):
-    """The vault's ``templates/cfp-template.md`` must match what the writer emits.
+    """The CFP template must match what the writer emits.
 
     A hand-created CFP note is interchangeable with a generated one only while the
-    two shapes agree. The test follows the data symlink to the vault and walks up
-    from there. It **skips** when the template is absent, so the suite still runs
-    standalone.
+    two shapes agree. The tests read ``obsidian/templates/cfp-template.md`` and,
+    through the ``cfps`` symlink, the vault's ``templates/cfp-template.md``.
+    They skip a template that is absent, so the suite still runs standalone.
     """
 
-    SEARCH_PARENTS = (*ROOT.parents, *(ROOT / "data").resolve().parents)
+    SEARCH_PARENTS = (
+        *ROOT.parents,
+        *(ROOT / "cfps").resolve().parents,
+    )
     TEMPLATE = next(
-        (base / "templates" / "cfp-template.md" for base in SEARCH_PARENTS
-         if (base / "templates" / "cfp-template.md").is_file()),
+        (
+            base / "templates" / "cfp-template.md"
+            for base in (ROOT / "obsidian", *SEARCH_PARENTS)
+            if (base / "templates" / "cfp-template.md").is_file()
+        ),
         None,
     )
     REQUIRED = {
         "type", "event_name", "event_date", "location", "country", "cfp_close",
-        "topics", "event_url", "cfp_url", "source", "shortlist", "dismissed",
+        "topics", "event_url", "cfp_url", "source", "priority", "status",
         "submissions", "created", "updated",
     }
 
     # ``event_type`` is inferred and back-filled, so older hand templates may
-    # legitimately omit it until the note's next refresh/normalization.
-    # ``curated_fields`` is a user-owned opt-in and stays empty by default.
-    OPTIONAL = {"benefits", "languages", "event_type", "curated_fields"}
+    # legitimately omit it until the note's next refresh/normalization. The
+    # optional research notes and ``curated_fields`` are user-owned opt-ins.
+    OPTIONAL = {
+        "benefits",
+        "languages",
+        "event_type",
+        "curated_fields",
+        "priority_reason",
+        "evaluated_by",
+        "evaluated_date",
+    }
 
     @unittest.skipUnless(TEMPLATE, "templates/cfp-template.md not found")
     def test_template_keys_match_a_generated_note(self) -> None:
@@ -2249,6 +2298,53 @@ class TestCfpTemplate(unittest.TestCase):
         keys = set(fm)
         self.assertTrue(self.REQUIRED <= keys, f"missing: {self.REQUIRED - keys}")
         self.assertTrue(keys <= self.REQUIRED | self.OPTIONAL, f"unknown: {keys - self.REQUIRED - self.OPTIONAL}")
+
+    def _templates(self) -> list[Path]:
+        """Every available CFP template, repo copy first."""
+        vault_cfps = (ROOT / "cfps").resolve()
+        candidates = (
+            ROOT / "obsidian" / "templates" / "cfp-template.md",
+            vault_cfps.parent / "templates" / "cfp-template.md",
+            vault_cfps.parent.parent / "templates" / "cfp-template.md",
+        )
+        found = []
+        for candidate in candidates:
+            if candidate.is_file() and candidate not in found:
+                found.append(candidate)
+        return found
+
+    def test_generated_note_matches_the_cfp_template_format(self) -> None:
+        """A new note carries the template's keys, order, and research defaults."""
+        templates = self._templates()
+        self.assertTrue(templates, "no cfp-template.md found")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            cw.reset_cfp_url_index()
+            cfp = sample_cfp()
+            self.assertEqual(cw.upsert(data, cfp, today="2026-11-06"), "new")
+            generated, body = cw._read_frontmatter(cw.note_path(data, cfp))
+
+        self.assertEqual(generated["priority"], "Unassigned")
+        self.assertEqual(generated["status"], "new")
+        self.assertNotIn("shortlist", generated)
+        self.assertNotIn("dismissed", generated)
+        self.assertIn("## Notes", body)
+
+        generated_keys = list(generated)
+        for template in templates:
+            with self.subTest(template=str(template)):
+                template_fm, _ = cw._read_frontmatter(template)
+                template_keys = list(template_fm)
+                unknown = set(generated_keys) - set(template_keys)
+                self.assertEqual(unknown, set(), f"keys not in the template: {unknown}")
+                # Same relative order: filter the template to the emitted keys.
+                self.assertEqual(
+                    generated_keys,
+                    [key for key in template_keys if key in set(generated_keys)],
+                )
+                self.assertEqual(template_fm["priority"], "Unassigned")
+                self.assertEqual(template_fm["status"], "new")
 
 
 class SetPropertyTestCase(unittest.TestCase):
@@ -2295,7 +2391,7 @@ class SetPropertyTestCase(unittest.TestCase):
         afters = self.path.read_text(encoding="utf-8")
         fm, body = cw._read_frontmatter(self.path)
         self.assertIn("Great audience. **Submit this.**", body)
-        self.assertEqual(fm["shortlist"], False)
+        self.assertEqual(fm["status"], "new")
         # Stamps track source rewrites, not curation.
         self.assertEqual(cw._as_str(fm["created"]), cw._as_str(before["created"]))
         self.assertEqual(cw._as_str(fm["updated"]), "2026-11-01T00:00:00")

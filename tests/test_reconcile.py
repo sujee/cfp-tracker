@@ -158,10 +158,9 @@ class ReconcileTest(unittest.TestCase):
 
     def curate(self, path: Path) -> None:
         text = path.read_text(encoding="utf-8")
-        text = text.replace("shortlist: false", "shortlist: true")
-        text = text.replace("dismissed: false", "dismissed: true")
+        text = text.replace("priority: Unassigned", "priority: P1")
+        text = text.replace("status: new", "status: shortlisted")
         text = text.replace("submissions: []", 'submissions: ["[[My talk]]"]')
-        text = text.replace("updated:", "priority: high\nupdated:", 1)
         text = text.replace("_Add notes here._", "Bring the demo.")
         path.write_text(text, encoding="utf-8")
 
@@ -189,10 +188,9 @@ class ReconcileTest(unittest.TestCase):
 
         fm, body = writer._read_frontmatter(new_path)
         self.assertNotIn("replaces", fm)
-        self.assertTrue(fm["shortlist"])
-        self.assertTrue(fm["dismissed"])
+        self.assertEqual(fm["status"], "shortlisted")
         self.assertEqual(fm["submissions"], ["[[My talk]]"])
-        self.assertEqual(fm["priority"], "high")
+        self.assertEqual(fm["priority"], "P1")
         self.assertEqual(writer._as_str(fm["created"]), "2026-11-01T00:00:00")
         self.assertEqual(writer._as_str(fm["updated"]), "2026-12-01T00:00:00")
         self.assertIn("Bring the demo.", body)
@@ -270,7 +268,7 @@ class ReconcileTest(unittest.TestCase):
         result = reconcile_cfps(self.data, {"developers.events": [current]})
         fm, body = writer._read_frontmatter(new_path)
         self.assertEqual(writer._as_str(fm["cfp_close"]), "2026-12-15")
-        self.assertTrue(fm["shortlist"])
+        self.assertEqual(fm["status"], "shortlisted")
         self.assertNotIn("replaces", fm)
         self.assertFalse(result.superseded)
         self.assertIn("Bring the demo.", body)
@@ -318,7 +316,7 @@ class ReconcileTest(unittest.TestCase):
 
         result = reconcile_cfps(self.data, {"developers.events": [current]})
         fm, body = writer._read_frontmatter(new_path)
-        self.assertTrue(fm["shortlist"])
+        self.assertEqual(fm["status"], "shortlisted")
         self.assertNotIn("replaces", fm)
         self.assertFalse(result.superseded)
         self.assertIn("Bring the demo.", body)
@@ -341,7 +339,7 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(result.superseded, {duplicate_rel})
         fm, body = writer._read_frontmatter(target)
         self.assertEqual(fm["replaces"], [duplicate_rel])
-        self.assertTrue(fm["shortlist"])
+        self.assertEqual(fm["status"], "shortlisted")
         self.assertIn("Bring the demo.", body)
         self.archive(result)
         self.assertTrue(target.is_file())
@@ -364,7 +362,7 @@ class ReconcileTest(unittest.TestCase):
 
         fm, body = writer._read_frontmatter(current_path)
         self.assertEqual(fm["source"], "open-tech-cfps")
-        self.assertTrue(fm["shortlist"])
+        self.assertEqual(fm["status"], "shortlisted")
         self.assertIn("Bring the demo.", body)
         self.assertFalse(old_path.exists())
 
@@ -398,7 +396,7 @@ class ReconcileTest(unittest.TestCase):
         self.assertIn(older_path.relative_to(self.data).as_posix(), result.superseded)
         self.archive(result)
         fm, body = writer._read_frontmatter(current_path)
-        self.assertTrue(fm["shortlist"])
+        self.assertEqual(fm["status"], "shortlisted")
         self.assertIn("Bring the demo.", body)
         self.assertFalse(older_path.exists())
 
@@ -462,19 +460,17 @@ class ReconcileTest(unittest.TestCase):
         canonical = writer.note_path(self.data, current)
         text = canonical.read_text(encoding="utf-8")
         self.assertNotIn("replaces:", text)
-        text = text.replace("priority: high", "live_edit: keep-me")
-        text = text.replace("shortlist: true", "shortlist: false")
-        text = text.replace("dismissed: true", "dismissed: false")
+        text = text.replace("priority: P1", "live_edit: keep-me")
+        text = text.replace("status: shortlisted", "status: new")
         text = text.replace('submissions: ["[[My talk]]"]', "submissions: []")
         canonical.write_text(text.replace("Bring the demo.", "Live target edit."), encoding="utf-8")
 
         second = reconcile_cfps(self.data, {"developers.events": [current]}, today="2026-12-02")
         fm, body = writer._read_frontmatter(canonical)
         self.assertEqual(fm["live_edit"], "keep-me")
-        self.assertFalse(fm["shortlist"])
-        self.assertFalse(fm["dismissed"])
+        self.assertEqual(fm["status"], "new")
         self.assertEqual(fm["submissions"], [])
-        self.assertNotIn("priority", fm)
+        self.assertEqual(fm["priority"], "Unassigned")
         self.assertEqual(writer._as_str(fm["updated"]), "2026-12-01T00:00:00")
         self.assertIn("Live target edit.", body)
         self.assertNotIn("Bring the demo.", body)
@@ -511,7 +507,7 @@ class ReconcileTest(unittest.TestCase):
             self.data, self.archive_dir, produced, superseded=superseded
         )
         fm, body = writer._read_frontmatter(new_path)
-        self.assertTrue(fm["shortlist"])
+        self.assertEqual(fm["status"], "shortlisted")
         self.assertIn("Bring the demo.", body)
         self.assertNotIn("replaces", fm)
         self.assertFalse(old_path.exists())
@@ -582,9 +578,8 @@ class ReconcileTest(unittest.TestCase):
         second_path = writer.note_path(self.data, intermediate)
         text = second_path.read_text(encoding="utf-8")
         self.assertNotIn("replaces:", text)
-        text = text.replace("priority: high", "live_edit: keep-me")
-        text = text.replace("shortlist: true", "shortlist: false")
-        text = text.replace("dismissed: true", "dismissed: false")
+        text = text.replace("priority: P1", "live_edit: keep-me")
+        text = text.replace("status: shortlisted", "status: new")
         text = text.replace('submissions: ["[[My talk]]"]', "submissions: []")
         second_path.write_text(
             text.replace("Bring the demo.", "Current intermediate edit."),
@@ -598,10 +593,9 @@ class ReconcileTest(unittest.TestCase):
         target = writer.note_path(self.data, current)
         fm, body = writer._read_frontmatter(target)
         self.assertEqual(fm["live_edit"], "keep-me")
-        self.assertFalse(fm["shortlist"])
-        self.assertFalse(fm["dismissed"])
+        self.assertEqual(fm["status"], "new")
         self.assertEqual(fm["submissions"], [])
-        self.assertNotIn("priority", fm)
+        self.assertEqual(fm["priority"], "Unassigned")
         self.assertEqual(writer._as_str(fm["created"]), "2026-11-01T00:00:00")
         self.assertIn("Current intermediate edit.", body)
         self.assertNotIn("Bring the demo.", body)
@@ -638,7 +632,7 @@ class ReconcileTest(unittest.TestCase):
         first_path = writer.note_path(self.data, original)
         text = first_path.read_text(encoding="utf-8")
         first_path.write_text(
-            text.replace("shortlist: false", "shortlist: true").replace(
+            text.replace("status: new", "status: shortlisted").replace(
                 "_Add notes here._", "Original ancestor notes."
             ),
             encoding="utf-8",
@@ -648,7 +642,7 @@ class ReconcileTest(unittest.TestCase):
         second_path = writer.note_path(self.data, intermediate)
         second_path.write_text(
             second_path.read_text(encoding="utf-8")
-            .replace("shortlist: true", "shortlist: false")
+            .replace("status: shortlisted", "status: new")
             .replace("Original ancestor notes.", "Live descendant edit."),
             encoding="utf-8",
         )
@@ -665,7 +659,7 @@ class ReconcileTest(unittest.TestCase):
         final_path = writer.note_path(self.data, final)
         fm, body = writer._read_frontmatter(final_path)
         self.assertEqual(fm["event_type"], "conference")
-        self.assertFalse(fm["shortlist"])
+        self.assertEqual(fm["status"], "new")
         self.assertIn("Live descendant edit.", body)
         self.assertNotIn("Original ancestor notes.", body)
         self.assertNotIn("replaces", fm)

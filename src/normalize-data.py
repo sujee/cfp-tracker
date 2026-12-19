@@ -6,8 +6,8 @@ Only existing ``type: cfp`` notes are processed. Other Markdown files stay
 unchanged. Missing flags and timestamps are back-filled without changing valid
 stamps. Running the command twice leaves notes unchanged after the first pass.
 
-Usage (from the cfps/ folder):
-    python3 src/normalize-data.py [--data data]
+Usage (from the repository root):
+    python3 src/normalize-data.py [--data cfps/data]
 """
 from __future__ import annotations
 
@@ -16,10 +16,14 @@ import datetime
 import sys
 from pathlib import Path
 
+from paths import DATA_DIR
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Normalize per-CFP notes in place.")
-    ap.add_argument("--data", default="data", help="Notes directory (default: data).")
+    ap.add_argument(
+        "--data", default=str(DATA_DIR), help=f"Notes directory (default: {DATA_DIR})."
+    )
     args = ap.parse_args()
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))

@@ -297,8 +297,8 @@ class TestCollectCfps(unittest.TestCase):
         self.assertTrue(legacy_path.is_file())
         legacy_path.write_text(
             legacy_path.read_text(encoding="utf-8")
-            .replace("shortlist: false", "shortlist: true")
-            .replace("updated:", "priority: high\nupdated:", 1)
+            .replace("status: new", "status: shortlisted")
+            .replace("updated:", "priority_reason: strong lineup\nupdated:", 1)
             .replace("_Add notes here._", "Keep this curation."),
             encoding="utf-8",
         )
@@ -311,8 +311,8 @@ class TestCollectCfps(unittest.TestCase):
         self.assertFalse((data / "misc/example-conf.md").exists())
         fm, body = writer._read_frontmatter(legacy_path)
         self.assertEqual(fm["event_date"], "TBA")
-        self.assertTrue(fm["shortlist"])
-        self.assertEqual(fm["priority"], "high")
+        self.assertEqual(fm["status"], "shortlisted")
+        self.assertEqual(fm["priority_reason"], "strong lineup")
         self.assertIn("Keep this curation.", body)
         self.assertNotIn("Spring 2027", legacy_path.read_text(encoding="utf-8"))
 

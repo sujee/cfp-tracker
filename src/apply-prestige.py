@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import prestige  # noqa: E402
+from paths import DATA_DIR  # noqa: E402
 from cfp_writer import (  # noqa: E402
     FrontmatterError,
     _as_str,
@@ -99,7 +100,9 @@ def check_report(rules, notes, base: Path) -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Stamp curated prestige tiers on CFP notes.")
-    ap.add_argument("--data", default="data", help="Notes directory (default: data).")
+    ap.add_argument(
+        "--data", default=str(DATA_DIR), help=f"Notes directory (default: {DATA_DIR})."
+    )
     ap.add_argument(
         "--list", dest="list_path", default=None,
         help="Ranking table (default: prestige.md at the repo root).",

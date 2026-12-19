@@ -14,6 +14,8 @@ import json
 import sys
 from pathlib import Path
 
+from paths import ARCHIVE_DIR, DATA_DIR
+
 
 class ArchiveCollisionError(ValueError):
     """An archive destination already exists; no moves have been performed."""
@@ -46,17 +48,17 @@ def has_manual_changes(fm: dict, body: str) -> bool:
     """
     from cfp_writer import (
         KNOWN_FM_KEYS,
-        _as_bool,
         _as_str,
         _extract_body_notes,
         _read_submissions,
         _split_conflict_section,
+        has_tracked_status,
     )
 
     notes, _conflict = _split_conflict_section(_extract_body_notes(body))
     custom_keys = set(fm) - KNOWN_FM_KEYS - {"tier"}
     return bool(
-        _as_bool(fm.get("shortlist"))
+        has_tracked_status(fm)
         or _read_submissions(fm)
         or notes
         or _as_str(fm.get("notes")).strip()
@@ -243,8 +245,14 @@ def archive_orphans(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Archive notes no complete source produces.")
-    ap.add_argument("--data", default="data", help="Live notes directory (default: data).")
-    ap.add_argument("--archive", default="archived", help="Archive destination (default: archived).")
+    ap.add_argument(
+        "--data", default=str(DATA_DIR), help=f"Live notes directory (default: {DATA_DIR})."
+    )
+    ap.add_argument(
+        "--archive",
+        default=str(ARCHIVE_DIR),
+        help=f"Archive destination (default: {ARCHIVE_DIR}).",
+    )
     ap.add_argument("--manifest", action="append", default=[], help="Expected source manifest JSON (repeatable).")
     ap.add_argument(
         "--superseded",

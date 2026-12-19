@@ -63,7 +63,7 @@ class TestFindOrphans(ArchiveTestCase):
     def test_skip_source_leaves_a_deliberately_skipped_source_alone(self) -> None:
         # A source disabled in config.INPUT_SOURCES was never asked to produce its
         # notes this run; those notes are un-produced by choice, not dropped
-        # upstream, so they must stay in data/.
+        # upstream, so they must stay in cfps/data/.
         self.note("2026/a.md", "---\ntype: cfp\nsource: open-tech-cfps\n---\n\n## Notes\n")
         self.note("2026/b.md", "---\ntype: cfp\nsource: developers.events\n---\n\n## Notes\n")
         orphans = arch.find_orphans(self.data, set(), skip_sources=["open-tech-cfps"])
@@ -237,10 +237,11 @@ class TestFindOrphans(ArchiveTestCase):
 class TestManualChanges(ArchiveTestCase):
     def test_user_curation_is_not_archived(self) -> None:
         notes = {
-            "2026/shortlisted.md": "---\ntype: cfp\nshortlist: true\n---\n\n## Notes\n",
+            "2026/shortlisted.md": "---\ntype: cfp\nstatus: shortlisted\n---\n\n## Notes\n",
+            "2026/legacy-shortlist.md": "---\ntype: cfp\nshortlist: true\n---\n\n## Notes\n",
             "2026/submitted.md": '---\ntype: cfp\nsubmissions: ["[[My talk]]"]\n---\n\n## Notes\n',
             "2026/body-notes.md": "---\ntype: cfp\n---\n\n## Notes\n\nBring the demo.\n",
-            "2026/custom-field.md": "---\ntype: cfp\npriority: high\n---\n\n## Notes\n",
+            "2026/custom-field.md": "---\ntype: cfp\npriority_reason: strong lineup\n---\n\n## Notes\n",
         }
         for rel, text in notes.items():
             self.note(rel, text)
@@ -255,13 +256,13 @@ class TestManualChanges(ArchiveTestCase):
     def test_default_curation_values_do_not_block_archiving(self) -> None:
         self.note(
             "2026/untouched.md",
-            "---\ntype: cfp\nshortlist: false\ndismissed: false\n"
+            "---\ntype: cfp\npriority: Unassigned\nstatus: new\n"
             "submissions: []\n---\n\n## Notes\n\n_Add notes here._\n",
         )
         self.assertEqual(arch.find_orphans(self.data, set()), ["2026/untouched.md"])
 
     def test_dismissed_note_can_be_archived(self) -> None:
-        self.note("2026/dismissed.md", "---\ntype: cfp\ndismissed: true\n---\n\n## Notes\n")
+        self.note("2026/dismissed.md", "---\ntype: cfp\nstatus: dismissed\n---\n\n## Notes\n")
         moved = arch.archive_orphans(self.data, self.archive, set())
         self.assertEqual(moved, ["2026/dismissed.md"])
         self.assertTrue((self.archive / "2026/dismissed.md").is_file())
@@ -370,7 +371,7 @@ class TestArchiveOrphans(ArchiveTestCase):
         self.assertEqual(destination.read_text(encoding="utf-8"), text)
 
     def test_superseded_curated_note_moves_after_reconciliation(self) -> None:
-        text = "---\ntype: cfp\nshortlist: true\n---\n\n## Notes\n\nSubmitted already.\n"
+        text = "---\ntype: cfp\nstatus: shortlisted\n---\n\n## Notes\n\nSubmitted already.\n"
         self.note("2026/old.md", text)
         moved = arch.archive_orphans(
             self.data, self.archive, set(), superseded={"2026/old.md"}

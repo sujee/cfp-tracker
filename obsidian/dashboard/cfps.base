@@ -11,18 +11,23 @@ formulas:
   is_local_area: location.contains("San Francisco") || location.contains("San Jose") || location.contains("Oakland") || location.contains("Berkeley") || location.contains("Santa Clara") || location.contains("Sunnyvale") || location.contains("Palo Alto") || location.contains("Mountain View") || location.contains("Cupertino") || location.contains("Redwood") || location.contains("Menlo Park") || location.contains("San Mateo") || location.contains("Milpitas") || location.contains("Fremont") || location.contains("Hayward") || location.contains("Emeryville") || location.contains("Los Altos") || location.contains("Los Gatos") || location.contains("Pleasanton") || location.contains("Livermore") || location.contains("Bay Area")
   is_in_data: ("/" + file.path).contains("/" + formula.data_dir)
   is_archived: ("/" + file.path).contains("/" + formula.archived_dir)
-  is_dismissed: dismissed == true || dismissed == "true"
+  is_dismissed: status == "dismissed"
   is_live: formula.is_in_data && !formula.is_dismissed
   is_prestigious: tier == 1 || tier == 2
+  is_priority: priority == "P0" || priority == "P1"
+  is_open: status != "dismissed" && status != "submitted"
+  status_label: if(status == "shortlisted", "⭐ " + status, if(status == "submitted", "📤 " + status, if(status == "dismissed", "🗑️ " + status, status)))
 properties:
   formula.cfp_title:
     displayName: Event
   formula.submission_count:
     displayName: Submissions
-  dismissed:
-    displayName: Dismissed
-  shortlist:
-    displayName: Shortlist
+  priority:
+    displayName: Priority
+  status:
+    displayName: Status
+  formula.status_label:
+    displayName: Status
   tier:
     displayName: Tier
   country:
@@ -45,6 +50,343 @@ properties:
     displayName: Event link
 views:
   - type: table
+    name: 📋 All CFPs
+    filters:
+      and:
+        - formula.is_in_data
+    order:
+      - priority
+      - cfp_close
+      - formula.cfp_title
+      - formula.status_label
+      - event_date
+      - location
+      - country
+      - topics
+      - formula.submission_count
+      - source
+      - cfp_url
+      - event_url
+    sort:
+      - property: priority
+        direction: ASC
+      - property: cfp_close
+        direction: ASC
+    columnSize:
+      note.priority: 90
+      note.cfp_close: 110
+      formula.cfp_title: 300
+      note.status: 100
+      note.location: 200
+      note.topics: 180
+  - type: table
+    name: All (-dismissed)
+    filters:
+      and:
+        - formula.is_live
+    order:
+      - priority
+      - cfp_close
+      - formula.cfp_title
+      - formula.status_label
+      - event_date
+      - location
+      - country
+      - topics
+      - formula.submission_count
+      - source
+      - cfp_url
+      - event_url
+    sort:
+      - property: priority
+        direction: ASC
+      - property: cfp_close
+        direction: ASC
+    columnSize:
+      note.priority: 90
+      note.cfp_close: 110
+      formula.cfp_title: 300
+      note.status: 100
+      note.location: 200
+      note.topics: 180
+  - type: table
+    name: 🔥 Priority CFPs
+    filters:
+      and:
+        - formula.is_in_data
+        - formula.is_priority
+        - formula.is_open
+    order:
+      - priority
+      - cfp_close
+      - formula.cfp_title
+      - formula.status_label
+      - event_date
+      - location
+      - country
+      - topics
+      - formula.submission_count
+      - cfp_url
+    sort:
+      - property: priority
+        direction: ASC
+      - property: cfp_close
+        direction: ASC
+    columnSize:
+      note.priority: 90
+      note.cfp_close: 110
+      formula.cfp_title: 300
+      note.status: 100
+      note.topics: 180
+  - type: table
+    name: ⏰ Closing soon
+    filters:
+      and:
+        - formula.is_in_data
+        - formula.is_open
+        - cfp_close >= today()
+        - cfp_close <= today() + "14d"
+    order:
+      - cfp_close
+      - priority
+      - formula.cfp_title
+      - formula.status_label
+      - event_date
+      - location
+      - topics
+      - cfp_url
+    sort:
+      - property: priority
+        direction: ASC
+      - property: cfp_close
+        direction: ASC
+    columnSize:
+      note.cfp_close: 110
+      note.priority: 90
+      formula.cfp_title: 300
+      note.status: 100
+  - type: table
+    name: ⭐ Shortlisted
+    filters:
+      and:
+        - formula.is_in_data
+        - status == "shortlisted"
+    order:
+      - cfp_close
+      - priority
+      - formula.cfp_title
+      - formula.status_label
+      - event_date
+      - location
+      - topics
+      - formula.submission_count
+      - cfp_url
+    sort:
+      - property: priority
+        direction: ASC
+      - property: cfp_close
+        direction: ASC
+    columnSize:
+      note.cfp_close: 110
+      note.priority: 90
+      formula.cfp_title: 300
+      note.status: 100
+  - type: table
+    name: 📤 Submitted
+    filters:
+      and:
+        - status == "submitted"
+        - formula.is_in_data
+    order:
+      - cfp_close
+      - tier
+      - priority
+      - formula.submission_count
+      - formula.cfp_title
+      - event_date
+      - location
+      - topics
+      - source
+      - event_url
+      - cfp_url
+    sort:
+      - property: cfp_close
+        direction: ASC
+    columnSize:
+      note.cfp_close: 129
+      formula.cfp_title: 274
+      note.location: 159
+      note.topics: 181
+      note.event_url: 153
+      note.cfp_url: 169
+  - type: table
+    name: 🆕 Needs evaluation
+    filters:
+      and:
+        - formula.is_in_data
+        - priority == "Unassigned"
+        - formula.is_open
+    order:
+      - cfp_close
+      - priority
+      - formula.cfp_title
+      - formula.status_label
+      - event_date
+      - location
+      - country
+      - topics
+      - source
+      - cfp_url
+    sort:
+      - property: cfp_close
+        direction: ASC
+    columnSize:
+      note.cfp_close: 110
+      note.priority: 90
+      formula.cfp_title: 300
+      note.status: 100
+      note.location: 200
+      note.topics: 180
+  - type: table
+    name: 🗑️ Dismissed CFPs
+    filters:
+      and:
+        - formula.is_in_data
+        - formula.is_dismissed
+    order:
+      - cfp_close
+      - priority
+      - formula.cfp_title
+      - formula.status_label
+      - event_date
+      - location
+      - country
+      - topics
+      - cfp_url
+    sort:
+      - property: cfp_close
+        direction: DESC
+    columnSize:
+      note.cfp_close: 110
+      note.priority: 90
+      formula.cfp_title: 300
+      note.location: 200
+  - type: table
+    name: Upcoming (> -10 days) (+all)
+    filters:
+      and:
+        - cfp_close >= today() - "10d"
+        - formula.is_in_data
+    order:
+      - cfp_close
+      - tier
+      - priority
+      - formula.submission_count
+      - formula.status_label
+      - formula.cfp_title
+      - event_date
+      - location
+      - topics
+      - source
+      - event_url
+      - cfp_url
+    sort:
+      - property: cfp_close
+        direction: ASC
+  - type: table
+    name: Upcoming (> -10 days) (-dismissed)
+    filters:
+      and:
+        - cfp_close >= today() - "10d"
+        - formula.is_live
+    order:
+      - cfp_close
+      - tier
+      - priority
+      - formula.status_label
+      - formula.submission_count
+      - formula.cfp_title
+      - event_date
+      - location
+      - topics
+      - source
+      - event_url
+      - cfp_url
+    sort:
+      - property: cfp_close
+        direction: ASC
+    columnSize:
+      note.cfp_close: 129
+      note.status: 68
+      formula.submission_count: 62
+      formula.cfp_title: 274
+      note.location: 159
+      note.topics: 181
+      note.event_url: 153
+      note.cfp_url: 169
+  - type: table
+    name: Upcoming (> today) (+all)
+    filters:
+      and:
+        - cfp_close >= today()
+        - formula.is_in_data
+    order:
+      - cfp_close
+      - tier
+      - priority
+      - formula.submission_count
+      - formula.status_label
+      - formula.cfp_title
+      - event_date
+      - location
+      - topics
+      - source
+      - event_url
+      - cfp_url
+      - languages
+    sort:
+      - property: cfp_close
+        direction: ASC
+    columnSize:
+      note.cfp_close: 129
+      note.priority: 65
+      formula.cfp_title: 250
+      note.location: 205
+      note.topics: 181
+      note.event_url: 212
+      note.cfp_url: 253
+  - type: table
+    name: Upcoming (> today) (-dismissed)
+    filters:
+      and:
+        - cfp_close >= today()
+        - formula.is_live
+    order:
+      - cfp_close
+      - tier
+      - priority
+      - formula.submission_count
+      - formula.status_label
+      - formula.cfp_title
+      - event_date
+      - location
+      - topics
+      - source
+      - event_url
+      - cfp_url
+      - languages
+    sort:
+      - property: cfp_close
+        direction: ASC
+    columnSize:
+      note.cfp_close: 129
+      note.priority: 65
+      formula.cfp_title: 250
+      note.location: 205
+      note.topics: 181
+      note.event_url: 212
+      note.cfp_url: 253
+  - type: table
     name: Search
     filters:
       and:
@@ -52,8 +394,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -75,6 +418,7 @@ views:
         - conflict == true
     order:
       - cfp_close
+      - formula.submission_count
       - formula.cfp_title
       - location
       - country
@@ -89,61 +433,7 @@ views:
       note.location: 201
       note.updated: 180
   - type: table
-    name: All (+dismissed)
-    filters:
-      and:
-        - formula.is_in_data
-    order:
-      - cfp_close
-      - tier
-      - shortlist
-      - dismissed
-      - formula.cfp_title
-      - event_date
-      - location
-      - topics
-      - source
-      - event_url
-      - cfp_url
-    sort:
-      - property: cfp_close
-        direction: ASC
-    columnSize:
-      note.cfp_close: 129
-      formula.cfp_title: 274
-      note.location: 201
-      note.topics: 181
-      note.event_url: 153
-      note.cfp_url: 169
-  - type: table
-    name: All (-dismissed)
-    filters:
-      and:
-        - formula.is_live
-    order:
-      - cfp_close
-      - tier
-      - shortlist
-      - dismissed
-      - formula.cfp_title
-      - event_date
-      - location
-      - topics
-      - source
-      - event_url
-      - cfp_url
-    sort:
-      - property: cfp_close
-        direction: ASC
-    columnSize:
-      note.cfp_close: 129
-      formula.cfp_title: 274
-      note.location: 201
-      note.topics: 181
-      note.event_url: 153
-      note.cfp_url: 169
-  - type: table
-    name: Prestigious (+dismissed)
+    name: Prestigious (+all)
     filters:
       and:
         - formula.is_in_data
@@ -151,8 +441,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -179,8 +470,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -199,15 +491,16 @@ views:
       formula.cfp_title: 274
       note.location: 201
   - type: table
-    name: Recently Updated (+dismissed)
+    name: Recently Updated (+all)
     filters:
       and:
         - formula.is_in_data
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - updated
       - formula.cfp_title
       - event_date
@@ -222,8 +515,8 @@ views:
     columnSize:
       note.cfp_close: 109
       note.tier: 58
-      note.shortlist: 42
-      note.dismissed: 67
+      note.priority: 42
+      note.status: 67
       formula.cfp_title: 274
       note.event_date: 139
       note.location: 201
@@ -238,8 +531,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - updated
       - formula.cfp_title
       - event_date
@@ -252,157 +546,7 @@ views:
       - property: updated
         direction: DESC
   - type: table
-    name: Short listed
-    filters:
-      and:
-        - shortlist == true
-        - formula.is_in_data
-    order:
-      - cfp_close
-      - tier
-      - shortlist
-      - formula.cfp_title
-      - event_date
-      - location
-      - topics
-      - source
-      - event_url
-      - cfp_url
-    sort:
-      - property: cfp_close
-        direction: ASC
-  - type: table
-    name: Submitted
-    filters:
-      and:
-        - list(submissions).length > 0
-        - formula.is_in_data
-    order:
-      - cfp_close
-      - tier
-      - shortlist
-      - formula.submission_count
-      - formula.cfp_title
-      - event_date
-      - location
-      - topics
-      - source
-      - event_url
-      - cfp_url
-    sort:
-      - property: cfp_close
-        direction: ASC
-    columnSize:
-      note.cfp_close: 129
-      formula.cfp_title: 274
-      note.location: 159
-      note.topics: 181
-      note.event_url: 153
-      note.cfp_url: 169
-  - type: table
-    name: Upcoming (> -30 days) (+dismissed)
-    filters:
-      and:
-        - cfp_close >= today() - "30d"
-        - formula.is_in_data
-    order:
-      - cfp_close
-      - tier
-      - shortlist
-      - dismissed
-      - formula.cfp_title
-      - event_date
-      - location
-      - topics
-      - source
-      - event_url
-      - cfp_url
-    sort:
-      - property: cfp_close
-        direction: ASC
-  - type: table
-    name: Upcoming (> -30 days) (-dismissed)
-    filters:
-      and:
-        - cfp_close >= today() - "30d"
-        - formula.is_live
-    order:
-      - cfp_close
-      - tier
-      - shortlist
-      - dismissed
-      - formula.cfp_title
-      - event_date
-      - location
-      - topics
-      - source
-      - event_url
-      - cfp_url
-    sort:
-      - property: cfp_close
-        direction: ASC
-  - type: table
-    name: Upcoming (> today) (+dismissed)
-    filters:
-      and:
-        - cfp_close >= today()
-        - formula.is_in_data
-    order:
-      - cfp_close
-      - tier
-      - shortlist
-      - dismissed
-      - formula.cfp_title
-      - event_date
-      - location
-      - topics
-      - source
-      - event_url
-      - cfp_url
-      - languages
-    sort:
-      - property: cfp_close
-        direction: ASC
-    columnSize:
-      note.cfp_close: 129
-      note.shortlist: 65
-      formula.cfp_title: 250
-      note.location: 205
-      note.topics: 181
-      note.event_url: 212
-      note.cfp_url: 253
-  - type: table
-    name: Upcoming (> today) (-dismissed)
-    filters:
-      and:
-        - cfp_close >= today()
-        - formula.is_live
-    order:
-      - cfp_close
-      - tier
-      - shortlist
-      - dismissed
-      - formula.cfp_title
-      - event_date
-      - location
-      - topics
-      - source
-      - event_url
-      - cfp_url
-      - languages
-    sort:
-      - property: cfp_close
-        direction: ASC
-    columnSize:
-      note.cfp_close: 129
-      note.shortlist: 65
-      formula.cfp_title: 250
-      note.location: 205
-      note.topics: 181
-      note.event_url: 212
-      note.cfp_url: 253
-  - type: table
-    name: Closed (90d) (+dismissed)
+    name: Closed (90d) (+all)
     filters:
       and:
         - cfp_close < today() - "30d"
@@ -411,8 +555,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -433,8 +578,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -446,7 +592,7 @@ views:
       - property: cfp_close
         direction: ASC
   - type: table
-    name: Location - My Country (+dismissed)
+    name: Location - My Country (+all)
     filters:
       and:
         - country == formula.my_country
@@ -454,8 +600,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -475,8 +622,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -488,7 +636,7 @@ views:
       - property: cfp_close
         direction: ASC
   - type: table
-    name: Location - Outside My Country (+dismissed)
+    name: Location - Outside My Country (+all)
     filters:
       and:
         - country != formula.my_country
@@ -496,8 +644,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -517,8 +666,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -530,7 +680,7 @@ views:
       - property: cfp_close
         direction: ASC
   - type: table
-    name: Location - Online (+dismissed)
+    name: Location - Online (+all)
     filters:
       and:
         - country == "Online"
@@ -538,8 +688,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -562,8 +713,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -578,7 +730,7 @@ views:
       note.event_date: 139
       note.location: 127
   - type: table
-    name: Location - My Local Area (+dismissed)
+    name: Location - My Local Area (+all)
     filters:
       and:
         - formula.is_in_data
@@ -586,8 +738,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -613,8 +766,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location
@@ -632,27 +786,6 @@ views:
       note.cfp_url: 253
       note.event_url: 212
   - type: table
-    name: Dismissed
-    filters:
-      and:
-        - formula.is_in_data
-        - formula.is_dismissed
-    order:
-      - cfp_close
-      - tier
-      - shortlist
-      - dismissed
-      - formula.cfp_title
-      - event_date
-      - location
-      - topics
-      - source
-      - event_url
-      - cfp_url
-    sort:
-      - property: cfp_close
-        direction: ASC
-  - type: table
     name: Archived
     filters:
       and:
@@ -660,8 +793,9 @@ views:
     order:
       - cfp_close
       - tier
-      - shortlist
-      - dismissed
+      - priority
+      - formula.submission_count
+      - formula.status_label
       - formula.cfp_title
       - event_date
       - location

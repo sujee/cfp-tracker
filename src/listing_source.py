@@ -8,6 +8,7 @@ from pathlib import Path
 
 from cfp import CFPFilters
 from cfp_writer import emit_cfps, parse_start_date, summary_line
+from paths import DATA_DIR
 from source_api import CFPSource, SourceContext
 from source_filters import ignored_topics
 
@@ -66,7 +67,7 @@ def conference_start_date(value) -> str:
 def run_main(source_type: type[CFPSource]) -> int:
     """Run one listing source through the typed API and note writer."""
     parser = argparse.ArgumentParser(description=f"Parse the {source_type.name} event listing.")
-    parser.add_argument("--out", default="data")
+    parser.add_argument("--out", default=str(DATA_DIR))
     parser.add_argument("--today", default=datetime.date.today().isoformat())
     parser.add_argument("--months-back", type=int, default=1)
     parser.add_argument("--cache", default=str(Path(__file__).resolve().parent.parent / "cache"))
